@@ -76,8 +76,8 @@ module ara_cluster import ara_pkg::*; import rvv_pkg::*;  #(
   accelerator_resp_t [NrClusters-1:0] acc_resp, acc_resp_cut;
   accelerator_resp_t acc_resp_d, acc_resp_q;
 
-  cluster_axi_req_t      [NrClusters-1:0] ara_axi_req, ara_axi_req_cut, rs_axi_req, ldst_axi_req, ldst_axi_req_cut;
-  cluster_axi_resp_t     [NrClusters-1:0] ara_axi_resp, ara_axi_resp_cut, ldst_axi_resp, rs_axi_resp, ldst_axi_resp_cut;
+  cluster_axi_req_t      [NrClusters-1:0] ara_axi_req, ara_axi_req_cut, rs_axi_req, rs_axi_req_cut, ldst_axi_req, ldst_axi_req_cut;
+  cluster_axi_resp_t     [NrClusters-1:0] ara_axi_resp, ara_axi_resp_cut, ldst_axi_resp, rs_axi_resp, rs_axi_resp_cut, ldst_axi_resp_cut;
 
   axi_req_t  axi_req_cut, axi_req_ldst, axi_req_align, axi_req_align_o;
   axi_resp_t axi_resp_cut, axi_resp_ldst, axi_resp_align, axi_resp_align_i;
@@ -107,6 +107,7 @@ module ara_cluster import ara_pkg::*; import rvv_pkg::*;  #(
 
   cluster_metadata_t cluster_metadata_cut, 
                      cluster_metadata_cut_rs,
+                     cluster_metadata_cut_rs2glsu,
                      cluster_metadata_cut_glsu,
                      cluster_metadata_cut_glsu2align,
                      cluster_metadata_cut_align;
@@ -430,8 +431,8 @@ module ara_cluster import ara_pkg::*; import rvv_pkg::*;  #(
       .idx_completed_o    (idx_completed_sync_all                     ),
       .axi_req_i          (ara_axi_req_cut      ),
       .axi_resp_o         (ara_axi_resp_cut     ),
-      .axi_req_o          (ldst_axi_req_cut     ),
-      .axi_resp_i         (ldst_axi_resp_cut    )
+      .axi_req_o          (rs_axi_req_cut     ),
+      .axi_resp_i         (rs_axi_resp_cut    )
   );
 
   for (genvar cluster=0; cluster < NrClusters; cluster++) begin : p_cluster_cut
@@ -447,8 +448,8 @@ module ara_cluster import ara_pkg::*; import rvv_pkg::*;  #(
         .clk_i       (clk_i),
         .rst_ni      (rst_ni),
 
-        .slv_req_i   (ldst_axi_req_cut[cluster]),
-        .slv_resp_o  (ldst_axi_resp_cut[cluster]),
+        .slv_req_i   (rs_axi_req_cut[cluster]),
+        .slv_resp_o  (rs_axi_resp_cut[cluster]),
 
         .mst_req_o   (rs_axi_req[cluster]),
         .mst_resp_i  (rs_axi_resp[cluster])
@@ -473,11 +474,34 @@ module ara_cluster import ara_pkg::*; import rvv_pkg::*;  #(
     .axi_req_i          (rs_axi_req       ),
     .axi_resp_o         (rs_axi_resp      ),
     .cluster_metadata_i (cluster_metadata_cut_rs  ),
-    .cluster_metadata_o (cluster_metadata_cut_glsu),
+    .cluster_metadata_o (cluster_metadata_cut_rs2glsu),
     // To GLSU
-    .axi_resp_i         (ldst_axi_resp       ),
-    .axi_req_o          (ldst_axi_req        )
+    .axi_resp_i         (ldst_axi_resp_cut       ),
+    .axi_req_o          (ldst_axi_req_cut       )
   );
+
+  for (genvar cluster=0; cluster < NrClusters; cluster++) begin : p_cluster_cut2
+    axi_cut #(
+        .ar_chan_t   (cluster_axi_ar_t     ),
+        .aw_chan_t   (cluster_axi_aw_t     ),
+        .b_chan_t    (cluster_axi_b_t      ),
+        .r_chan_t    (cluster_axi_r_t      ),
+        .w_chan_t    (cluster_axi_w_t      ),
+        .axi_req_t   (cluster_axi_req_t    ),
+        .axi_resp_t  (cluster_axi_resp_t   )
+    ) i_rs_axi_cut (
+        .clk_i       (clk_i),
+        .rst_ni      (rst_ni),
+
+        .slv_req_i   (ldst_axi_req_cut[cluster]),
+        .slv_resp_o  (ldst_axi_resp_cut[cluster]),
+
+        .mst_req_o   (ldst_axi_req[cluster]),
+        .mst_resp_i  (ldst_axi_resp[cluster])
+      );
+  end
+
+  `FF(cluster_metadata_cut_glsu, cluster_metadata_cut_rs2glsu, cluster_metadata_t'('0), clk_i, rst_ni)
 
   // Global Ld/St Unit
   global_ldst #(
