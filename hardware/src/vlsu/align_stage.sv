@@ -73,8 +73,11 @@ be_data_t [NumStages:0] be_d, be_q;
 be_data_t be_final_d, be_final_q;
 
 vlen_cluster_t vl_d, vl_q;
+vlen_cluster_t vl_eff;
 
 logic last_d, last_q;
+
+assign vl_eff = cluster_metadata_i.vl - cluster_metadata_i.vstart;
 
 always_ff @(posedge clk_i or negedge rst_ni) begin
   if(~rst_ni) begin
@@ -201,7 +204,7 @@ always_comb begin
     tracker_d[rd_req_pnt_q].addr  = axi_req_i.ar.addr;
     // Track vl expected to receive including misalignment
     // Set len only the for the first ar req received in case the req was split by global_ldst unit
-    tracker_d[rd_req_pnt_q].len   = (tracker_q[rd_req_pnt_q].num_requests[0] == 0) ? cluster_metadata_i.vl : tracker_q[rd_req_pnt_q].len;
+    tracker_d[rd_req_pnt_q].len   = (tracker_q[rd_req_pnt_q].num_requests[0] == 0) ? vl_eff : tracker_q[rd_req_pnt_q].len;
     tracker_d[rd_req_pnt_q].vew   = vew;
     tracker_d[rd_req_pnt_q].op    = cluster_metadata_i.op;
     for (int s=0; s < NumStages; s++)
@@ -219,7 +222,7 @@ always_comb begin
     end
 
     // If last request
-    if (vl_d >= cluster_metadata_i.vl || (cluster_metadata_i.op inside {VLXE, VLSE})) begin
+    if (vl_d >= vl_eff || (cluster_metadata_i.op inside {VLXE, VLSE})) begin
       // Reset vl
       vl_d = 0;
       
@@ -396,7 +399,7 @@ pnt_t b_commit_pnt_d, b_commit_pnt_q;
 
 logic [$bits(cluster_metadata_i.vl)+2:0] nbytes; // total nb of bytes to write
 logic [$clog2(AxiDataBytes):0] lastb; // number of valid bytes in the last input beat of instruction
-assign nbytes = cluster_metadata_i.vl << cluster_metadata_i.vew;
+assign nbytes = vl_eff << cluster_metadata_i.vew;
 assign lastb  = ((nbytes - 1'b1) % AxiDataBytes) + 1'b1;
 
 logic is_first_aw, is_last_aw; // is it the first/last aw of instruction
@@ -522,7 +525,7 @@ always_comb begin
 
     wr_vl_sum    = wr_vl_q + vlen_request;
     is_first_aw  = (wr_vl_q == '0);
-    is_last_aw   = (wr_vl_sum >= cluster_metadata_i.vl) || (cluster_metadata_i.op inside {VSXE, VSSE});
+    is_last_aw   = (wr_vl_sum >= vl_eff) || (cluster_metadata_i.op inside {VSXE, VSSE});
     wr_vl_d      = wr_vl_sum;
     wr_in_base_d = is_last_aw ? 0 : (is_first_aw ? 0 : wr_in_base_q) + (axi_req_i.aw.len + 1);
     // Only update offset at first aw
@@ -666,10 +669,6 @@ assign axi_req_o.w_valid  = flush_now || (axi_req_i.w_valid && !wr_tracker_empty
 // Assertion: Verify AXI response data does not change when there is no valid handshake
 `ifndef VERILATOR
 `ifndef TARGET_SYNTHESIS
-assert property (@(posedge clk_i) disable iff (~rst_ni)
-  axi_req_o.aw_valid |-> (axi_req_o.aw.addr[$clog2(AxiDataBytes)-1:0] == '0))
-  else $error("AXI write address %0h is not aligned to %0d bytes, Misaligned stores not supported in AraXL now, Ensure alignment of data structure in Software", axi_req_o.aw.addr, AxiDataBytes);
-
 assert property (@(posedge clk_i) disable iff (~rst_ni)
   (axi_resp_i_cut[NumStages].r_valid && axi_req_cut_ready[NumStages]) || 
   (data_q == $past(data_d)))

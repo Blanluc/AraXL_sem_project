@@ -17,7 +17,7 @@ module reshuffle_filter import ara_pkg::*; import rvv_pkg::*;  #(
   parameter type cluster_axi_resp_t           = logic,
   parameter type axi_req_t                    = logic,
   parameter type axi_resp_t                   = logic,
-  localparam int unsigned DEPTH = (NrLanes*1024)/ClusterAxiDataWidth
+  localparam int unsigned DEPTH = (NrLanes*64)/ClusterAxiDataWidth
   ) (
   input  logic                               clk_i,
   input  logic                               rst_ni,
@@ -55,7 +55,6 @@ logic b_pending_d, b_pending_q;
 logic [$bits(axi_req_i[0].aw.id)-1:0] aw_id_d, aw_id_q;
 logic ar_all_valid, r_all_ready, b_all_ready;
 logic [$bits(axi_req_i[0].ar.id)-1:0] ar_id_q [NrClusters], ar_id_d [NrClusters];
-
 logic rs_store_en;
 
 assign axi_resp_o = axi_resp_d;
@@ -126,7 +125,6 @@ always_comb begin
     end
   end
 
-
   if (cluster_metadata_i.is_reshuffle) begin
 
     for (int j = 0; j < NrClusters; j++) begin
@@ -164,8 +162,8 @@ always_comb begin
             axi_resp_d[j].r_valid  = 1'b0;
             axi_resp_d[j].r.last   = 1'b0;
           end
-      
-          if (rs_w_count_q == (DEPTH-1)) begin
+
+          if (rs_w_count_q == DEPTH-1) begin
             rs_w_count_d = '0;
             for (int j = 0; j < NrClusters; j++) begin
               axi_resp_d[j].b_valid = 1'b1;
@@ -181,7 +179,6 @@ always_comb begin
             rs_w_count_d = rs_w_count_q + 1;
           end
         end
-
       end
 
       ///////////////////////

@@ -9,6 +9,7 @@
 // response or an error message.
 
 module ara_dispatcher import ara_pkg::*; import rvv_pkg::*; #(
+  // RVV Parameters
     parameter int           unsigned NrLanes      = 0,
     // Support for floating-point data types
     parameter fpu_support_e          FPUSupport   = FPUSupportHalfSingleDouble,
@@ -173,6 +174,17 @@ endfunction
   logic [2:0] rs_lmul_cnt_d, rs_lmul_cnt_q;
   logic [2:0] rs_lmul_cnt_limit_d, rs_lmul_cnt_limit_q;
   logic rs_mask_request_d, rs_mask_request_q;
+
+  
+
+
+  //logic [8:0] ChunksPerReg;
+  logic [8:0] rs_chunk_cnt_d, rs_chunk_cnt_q;
+  logic [8:0] chunk_debug;
+  assign chunk_debug = NrClusters;
+
+  localparam int unsigned ChunksPerReg = VLENB / NrLanes / 8;
+
   // Save vreg to be reshuffled before reshuffling
   logic [4:0] vs_buffer_d, vs_buffer_q;
   // Keep track of the registers to be reshuffled |vs1|vs2|vd|
@@ -198,6 +210,7 @@ endfunction
       reshuffle_pending_q   <= '0;
       reshuffle_complete_q  <= '0;
       reshuffle_ld_issued_q <= '0;
+      rs_chunk_cnt_q        <= '0;
     end else begin
       state_q               <= state_d;
       eew_q                 <= eew_d;
@@ -212,6 +225,7 @@ endfunction
       reshuffle_pending_q   <= reshuffle_pending_d;
       reshuffle_complete_q  <= reshuffle_complete_d;
       reshuffle_ld_issued_q <= reshuffle_ld_issued_d;
+      rs_chunk_cnt_q        <= rs_chunk_cnt_d;
     end
   end
 
@@ -274,6 +288,8 @@ endfunction
   logic illegal_insn;
   elen_t vfmvfs_result;
 
+  
+
   always_comb begin: p_decoder
     // Default values
     vstart_d              = vstart_q;
@@ -296,6 +312,7 @@ endfunction
     rs_lmul_cnt_d       = rs_lmul_cnt_q;
     rs_lmul_cnt_limit_d = rs_lmul_cnt_limit_q;
     rs_mask_request_d   = rs_mask_request_q;
+    rs_chunk_cnt_d      = rs_chunk_cnt_q;
 
     illegal_insn = 1'b0;
     vxsat_d      = vxsat_q;
@@ -384,8 +401,9 @@ endfunction
         ara_req_valid_d        = 1'b1;
         ara_req_d.vtype.vsew   = eew_old_buffer_q;
         ara_req_d.op           = VSE;
-        ara_req_d.vl           = VLENB >> ara_req_d.vtype.vsew;
-        ara_req_d.vl_cluster   = ara_req_d.vl << num_clusters_i;
+        ara_req_d.vstart       = rs_chunk_cnt_q * ((8 * NrLanes) >> ara_req_d.vtype.vsew);
+        ara_req_d.vl           = (rs_chunk_cnt_q + 1) * ((8 * NrLanes) >> ara_req_d.vtype.vsew);
+        ara_req_d.vl_cluster   = (ara_req_d.vl - ara_req_d.vstart) << num_clusters_i;
         ara_req_d.use_eew1     = 1'b0;
         ara_req_d.scale_vl     = 1'b1;
 
@@ -420,10 +438,10 @@ endfunction
         ara_req_valid_d        = ~reshuffle_ld_issued_q;
         ara_req_d.vtype.vsew   = eew_new_buffer_q;
         ara_req_d.op           = VLE;
-        ara_req_d.vl           = VLENB >> ara_req_d.vtype.vsew;
-        ara_req_d.vl_cluster   = ara_req_d.vl << num_clusters_i;
         ara_req_d.use_eew1     = 1'b0;
-
+        ara_req_d.vstart     = rs_chunk_cnt_q * ((8 * NrLanes) >> ara_req_d.vtype.vsew);
+        ara_req_d.vl         = (rs_chunk_cnt_q + 1) * ((8 * NrLanes) >> ara_req_d.vtype.vsew);
+        ara_req_d.vl_cluster = (ara_req_d.vl - ara_req_d.vstart) << num_clusters_i;
         reshuffle_pending_d    = 1;
 
         // Set eew to new eew
@@ -477,12 +495,15 @@ endfunction
         if (store_complete_q && reshuffle_pending_q) begin
 
           if (rs_lmul_cnt_q == rs_lmul_cnt_limit_q) begin
-            unique casez (reshuffle_req_q)
-              3'b??1: reshuffle_req_d = {reshuffle_req_q[2:1], 1'b0};
-              3'b?10: reshuffle_req_d = {reshuffle_req_q[2  ], 2'b0};
-              3'b100: reshuffle_req_d =                        3'b0 ;
-              default:;
-            endcase
+            // need to know if we have gone through all the chunks
+            if (rs_chunk_cnt_q == ChunksPerReg-1) begin
+              unique casez (reshuffle_req_q)
+                3'b??1: reshuffle_req_d = {reshuffle_req_q[2:1], 1'b0};
+                3'b?10: reshuffle_req_d = {reshuffle_req_q[2  ], 2'b0};
+                3'b100: reshuffle_req_d =                        3'b0 ;
+                default:;
+              endcase
+            end
           end
 
           state_d =RESHUFFLE_LD;
@@ -496,6 +517,7 @@ endfunction
               reshuffle_complete_d  = 1'b0;
               rs_lmul_cnt_d         = 1'b0;
               rs_lmul_cnt_limit_d   = 1'b0;
+              rs_chunk_cnt_d        = '0;
               state_d               = NORMAL_OPERATION;
               ara_req_valid_d       = 1'b0;
               // If there is an error, change vstart
@@ -506,30 +528,36 @@ endfunction
               automatic rvv_instruction_t insn = rvv_instruction_t'(acc_req_i.insn.instr);
               // Prepare the information to reshuffle the vector registers during the next cycles
               // Reshuffle in the following order: vd, v2, v1. The order is arbitrary.
-              if (rs_lmul_cnt_q == rs_lmul_cnt_limit_q) begin
-                rs_lmul_cnt_d = '0;
-                unique casez (reshuffle_req_q)
-                  3'b??1: begin
-                    eew_old_buffer_d = eew_q[insn.vmem_type.rd];
-                    eew_new_buffer_d = ara_req_d.vtype.vsew;
-                    vs_buffer_d      = insn.varith_type.rd;
-                  end
-                  3'b?10: begin
-                    eew_old_buffer_d = eew_q[insn.vmem_type.rs2];
-                    eew_new_buffer_d = ara_req_d.eew_vs2;
-                    vs_buffer_d      = insn.varith_type.rs2;
-                  end
-                  3'b100: begin
-                    eew_old_buffer_d = eew_q[insn.vmem_type.rs1];
-                    eew_new_buffer_d = ara_req_d.eew_vs1;
-                    vs_buffer_d      = insn.varith_type.rs1;
-                  end
-                  default:;
-                endcase
-              end else begin 
-                // if LMUL>1, reshuffle other vectors in group
-                vs_buffer_d   = vs_buffer_q + 1; // move on to next reg holding vector
-                rs_lmul_cnt_d = rs_lmul_cnt_q + 1;
+              if (rs_chunk_cnt_q != ChunksPerReg-1) begin
+                rs_chunk_cnt_d = rs_chunk_cnt_q + 1;
+              end else begin
+                rs_chunk_cnt_d = '0;
+                if (rs_lmul_cnt_q == rs_lmul_cnt_limit_q) begin
+                    rs_lmul_cnt_d = '0;
+                    unique casez (reshuffle_req_q)
+                      3'b??1: begin
+                        eew_old_buffer_d = eew_q[insn.vmem_type.rd];
+                        eew_new_buffer_d = ara_req_d.vtype.vsew;
+                        vs_buffer_d      = insn.varith_type.rd;
+                      end
+                      3'b?10: begin
+                        eew_old_buffer_d = eew_q[insn.vmem_type.rs2];
+                        eew_new_buffer_d = ara_req_d.eew_vs2;
+                        vs_buffer_d      = insn.varith_type.rs2;
+                      end
+                      3'b100: begin
+                        eew_old_buffer_d = eew_q[insn.vmem_type.rs1];
+                        eew_new_buffer_d = ara_req_d.eew_vs1;
+                        vs_buffer_d      = insn.varith_type.rs1;
+                      end
+                      default:;
+                    endcase
+                end else begin 
+                  // if LMUL>1, reshuffle other vectors in group
+                  vs_buffer_d   = vs_buffer_q + 1; // move on to next reg holding vector
+                  rs_lmul_cnt_d = rs_lmul_cnt_q + 1;
+                  eew_old_buffer_d = eew_q[vs_buffer_d];
+                end
               end
               ara_req_valid_d      = 1'b0;
               reshuffle_complete_d = 1'b0;

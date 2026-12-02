@@ -260,7 +260,7 @@ module addrgen import ara_pkg::*; import rvv_pkg::*; #(
         end else begin
           addrgen_req = '{
             addr    : pe_req_q.scalar_op,
-            len     : pe_req_q.vl,
+            len     : pe_req_q.vl - pe_req_q.vstart,
             stride  : pe_req_q.stride,
             vew     : pe_req_q.vtype.vsew,
             is_load : is_load(pe_req_q.op),
@@ -486,6 +486,7 @@ module addrgen import ara_pkg::*; import rvv_pkg::*; #(
   assign cluster_metadata_o.use_eew1 = axi_addrgen_q.use_eew1;
   assign cluster_metadata_o.op = pe_req_q.op;
   assign cluster_metadata_o.is_reshuffle = pe_req_q.is_reshuffle;
+  assign cluster_metadata_o.vstart = pe_req_q.vstart;
 
   always_comb begin: axi_addrgen
     // Maintain state
