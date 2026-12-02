@@ -181,7 +181,6 @@ endfunction
   //logic [8:0] ChunksPerReg;
   logic [8:0] rs_chunk_cnt_d, rs_chunk_cnt_q;
   logic [8:0] chunk_debug;
-  assign chunk_debug = NrClusters;
 
   localparam int unsigned ChunksPerReg = VLENB / NrLanes / 8;
 
