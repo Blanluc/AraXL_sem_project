@@ -17,6 +17,8 @@ module ara_sequencer import ara_pkg::*; import rvv_pkg::*; import cf_math_pkg::i
   ) (
     input  logic                            clk_i,
     input  logic                            rst_ni,
+    // Id
+    input num_cluster_t                     num_clusters_i,
     // Interface with Ara's dispatcher
     input  ara_req_t                        ara_req_i,
     input  logic                            ara_req_valid_i,
@@ -253,6 +255,23 @@ module ara_sequencer import ara_pkg::*; import rvv_pkg::*; import cf_math_pkg::i
   // Update the token only upon new instructions
   assign ara_req_token_d = (ara_req_valid_i) ? ara_req_i.token : ara_req_token_q;
 
+  // Reshuffle 
+  // Determines if we are in reshuffle load or store
+  logic rs_phase_q, rs_phase_d;
+  // Effective request
+  pe_req_t pe_req_eff;
+  logic [8:0] rs_chunk_cnt_d, rs_chunk_cnt_q;
+  rvv_pkg::vtype_t rs_vtype_ld;
+  vlen_t rs_vstart;
+  vlen_t rs_vl;
+  localparam int unsigned ChunksPerReg = VLENB / NrLanes / 8;
+  logic rs_reissue;
+
+  wire vew_e rs_sew = rs_phase_q ? rs_vtype_ld.vsew : ara_req_i.vtype.vsew;
+
+  assign rs_vstart = rs_chunk_cnt_q * ((8*NrLanes) >> rs_sew);
+  assign rs_vl     = (rs_chunk_cnt_q + 1) * ((8*NrLanes) >> rs_sew);
+
   ///////
 
   always_comb begin: p_sequencer
@@ -277,6 +296,14 @@ module ara_sequencer import ara_pkg::*; import rvv_pkg::*; import cf_math_pkg::i
     // Not ready by default
     pe_scalar_resp_ready_o = 1'b0;
 
+    rs_vtype_ld = ara_req_i.vtype;
+    rs_vtype_ld.vsew = ara_req_i.eew_vs2;
+
+    rs_chunk_cnt_d = rs_chunk_cnt_q;
+    rs_phase_d = rs_phase_q;
+
+    rs_reissue = 1'b0;
+
     // Update vector register's access list
     for (int unsigned v = 0; v < 32; v++) begin
       read_list_d[v].valid &= vinsn_running_q[read_list_q[v].vid] ;
@@ -286,53 +313,96 @@ module ara_sequencer import ara_pkg::*; import rvv_pkg::*; import cf_math_pkg::i
     // Update the running vector instructions
     for (int pe = 0; pe < NrPEs; pe++) pe_vinsn_running_d[pe] &= ~pe_resp_i[pe].vinsn_done;
 
-
-    case (state_q)
-      IDLE: begin
-        // Sent a request, but the operand requesters are not ready
-        // Do not trap here the instructions that do not need any operands at all
-        if (pe_req_valid_o && !(&operand_requester_ready || (is_load(pe_req_o.op) && pe_req_o.vm))) begin
-          // Maintain output
-          pe_req_d               = pe_req_o;
-          pe_req_valid_d         = pe_req_valid_o;
-
-          // We are not ready
-          ara_req_ready_o = 1'b0;
-        // Received a new request
-        end else if (ara_req_valid_i) begin
-          // The target PE is ready, and we can handle another running vector instruction
-          // Let instructions with priority pass be issued
-          
-          if (&vinsn_queue_issue && !stall_lanes_desynch && !vinsn_running_full) begin
-            ///////////////
-            //  Hazards  //
-            ///////////////
-
-            // RAW
-            if (ara_req_i.use_vs1) pe_req_d.hazard_vs1[write_list_d[ara_req_i.vs1].vid] |=
-              write_list_d[ara_req_i.vs1].valid;
-            if (ara_req_i.use_vs2) pe_req_d.hazard_vs2[write_list_d[ara_req_i.vs2].vid] |=
-              write_list_d[ara_req_i.vs2].valid;
-            if (!ara_req_i.vm) pe_req_d.hazard_vm[write_list_d[VMASK].vid] |=
-              write_list_d[VMASK].valid;
-
-            // WAR
-            if (ara_req_i.use_vd) begin
-              pe_req_d.hazard_vs1[read_list_d[ara_req_i.vd].vid] |= read_list_d[ara_req_i.vd].valid;
-              pe_req_d.hazard_vs2[read_list_d[ara_req_i.vd].vid] |= read_list_d[ara_req_i.vd].valid;
-              pe_req_d.hazard_vm[read_list_d[ara_req_i.vd].vid] |= read_list_d[ara_req_i.vd].valid;
-            end
-
-            // WAW
-            if (ara_req_i.use_vd) pe_req_d.hazard_vd[write_list_d[ara_req_i.vd].vid] |=
-              write_list_d[ara_req_i.vd].valid;
-
-            /////////////
-            //  Issue  //
-            /////////////
-
-            // Populate the PE request
-            pe_req_d = '{
+    // Populate effective request
+    if (ara_req_i.is_reshuffle ) begin
+      if (rs_phase_q) begin
+          pe_req_eff = '{
+              id            : vinsn_id_n,
+              op            : VLE,
+              vm            : ara_req_i.vm,
+              eew_vmask     : ara_req_i.eew_vmask,
+              vfu           : vfu(VLE),
+              vs1           : ara_req_i.vs1,
+              use_vs1       : 1'b0,
+              conversion_vs1: ara_req_i.conversion_vs1,
+              eew_vs1       : ara_req_i.eew_vs1,
+              vs2           : ara_req_i.vs2,
+              use_vs2       : ara_req_i.use_vs2,
+              conversion_vs2: ara_req_i.conversion_vs2,
+              eew_vs2       : ara_req_i.eew_vs2,
+              use_vd_op     : ara_req_i.use_vd_op,
+              eew_vd_op     : ara_req_i.eew_vd_op,
+              scalar_op     : ara_req_i.scalar_op,
+              use_scalar_op : ara_req_i.use_scalar_op,
+              swap_vs2_vd_op: ara_req_i.swap_vs2_vd_op,
+              stride        : ara_req_i.stride,
+              is_stride_np2 : ara_req_i.is_stride_np2,
+              vd            : ara_req_i.vd,
+              use_vd        : 1'b1,
+              emul          : ara_req_i.emul,
+              fp_rm         : ara_req_i.fp_rm,
+              wide_fp_imm   : ara_req_i.wide_fp_imm,
+              cvt_resize    : ara_req_i.cvt_resize,
+              scale_vl      : ara_req_i.scale_vl,
+              vl            : rs_vl,
+              vl_cluster    : (rs_vl - rs_vstart) << num_clusters_i,
+              use_eew1      : 1'b0,
+              vstart        : rs_vstart,
+              vtype         : rs_vtype_ld,
+              is_reshuffle  : ara_req_i.is_reshuffle,
+              rs_ld_last    : (rs_chunk_cnt_q == ChunksPerReg - 1),
+              hazard_vd     : pe_req_d.hazard_vd,
+              hazard_vm     : pe_req_d.hazard_vm,
+              hazard_vs1    : pe_req_d.hazard_vs1,
+              hazard_vs2    : pe_req_d.hazard_vs2,
+              default       : '0
+            }; 
+      end else begin
+        pe_req_eff = '{
+              id            : vinsn_id_n,
+              op            : ara_req_i.op,
+              vm            : ara_req_i.vm,
+              eew_vmask     : ara_req_i.eew_vmask,
+              vfu           : vfu(ara_req_i.op),
+              vs1           : ara_req_i.vs1,
+              use_vs1       : ara_req_i.use_vs1,
+              conversion_vs1: ara_req_i.conversion_vs1,
+              eew_vs1       : ara_req_i.eew_vs1,
+              vs2           : ara_req_i.vs2,
+              use_vs2       : ara_req_i.use_vs2,
+              conversion_vs2: ara_req_i.conversion_vs2,
+              eew_vs2       : ara_req_i.eew_vs2,
+              use_vd_op     : ara_req_i.use_vd_op,
+              eew_vd_op     : ara_req_i.eew_vd_op,
+              scalar_op     : ara_req_i.scalar_op,
+              use_scalar_op : ara_req_i.use_scalar_op,
+              swap_vs2_vd_op: ara_req_i.swap_vs2_vd_op,
+              stride        : ara_req_i.stride,
+              is_stride_np2 : ara_req_i.is_stride_np2,
+              vd            : ara_req_i.vd,
+              use_vd        : ara_req_i.use_vd,
+              emul          : ara_req_i.emul,
+              fp_rm         : ara_req_i.fp_rm,
+              wide_fp_imm   : ara_req_i.wide_fp_imm,
+              cvt_resize    : ara_req_i.cvt_resize,
+              scale_vl      : ara_req_i.scale_vl,
+              vl            : rs_vl,
+              vl_cluster    : (rs_vl - rs_vstart) << num_clusters_i,
+              use_eew1      : ara_req_i.use_eew1,
+              vstart        : rs_vstart,
+              vtype         : ara_req_i.vtype,
+              is_reshuffle  : ara_req_i.is_reshuffle,
+              rs_ld_last    : 1'b0,
+              hazard_vd     : pe_req_d.hazard_vd,
+              hazard_vm     : pe_req_d.hazard_vm,
+              hazard_vs1    : pe_req_d.hazard_vs1,
+              hazard_vs2    : pe_req_d.hazard_vs2,
+              default       : '0
+            };
+      end
+    
+    end else begin
+      pe_req_eff = '{
               id            : vinsn_id_n,
               op            : ara_req_i.op,
               vm            : ara_req_i.vm,
@@ -366,12 +436,66 @@ module ara_sequencer import ara_pkg::*; import rvv_pkg::*; import cf_math_pkg::i
               vstart        : ara_req_i.vstart,
               vtype         : ara_req_i.vtype,
               is_reshuffle  : ara_req_i.is_reshuffle,
+              rs_ld_last    : 1'b0,
               hazard_vd     : pe_req_d.hazard_vd,
               hazard_vm     : pe_req_d.hazard_vm,
               hazard_vs1    : pe_req_d.hazard_vs1,
               hazard_vs2    : pe_req_d.hazard_vs2,
               default       : '0
             };
+    end
+
+
+    case (state_q)
+      IDLE: begin
+        // Sent a request, but the operand requesters are not ready
+        // Do not trap here the instructions that do not need any operands at all
+        if (pe_req_valid_o && !(&operand_requester_ready || (is_load(pe_req_o.op) && pe_req_o.vm))) begin
+          // Maintain output
+          pe_req_d               = pe_req_o;
+          pe_req_valid_d         = pe_req_valid_o;
+
+          // We are not ready
+          ara_req_ready_o = 1'b0;
+        // Received a new request
+        end else if (ara_req_valid_i) begin
+          // The target PE is ready, and we can handle another running vector instruction
+          // Let instructions with priority pass be issued
+          
+          if (&vinsn_queue_issue && !stall_lanes_desynch && !vinsn_running_full) begin
+            ///////////////
+            //  Hazards  //
+            ///////////////
+
+            // RAW
+            if (pe_req_eff.use_vs1) pe_req_d.hazard_vs1[write_list_d[pe_req_eff.vs1].vid] |=
+              write_list_d[pe_req_eff.vs1].valid;
+            if (pe_req_eff.use_vs2) pe_req_d.hazard_vs2[write_list_d[pe_req_eff.vs2].vid] |=
+              write_list_d[pe_req_eff.vs2].valid;
+            if (!pe_req_eff.vm) pe_req_d.hazard_vm[write_list_d[VMASK].vid] |=
+              write_list_d[VMASK].valid;
+
+            // WAR
+            if (pe_req_eff.use_vd) begin
+              pe_req_d.hazard_vs1[read_list_d[pe_req_eff.vd].vid] |= read_list_d[pe_req_eff.vd].valid;
+              pe_req_d.hazard_vs2[read_list_d[pe_req_eff.vd].vid] |= read_list_d[pe_req_eff.vd].valid;
+              pe_req_d.hazard_vm[read_list_d[pe_req_eff.vd].vid] |= read_list_d[pe_req_eff.vd].valid;
+            end
+
+            // WAW
+            if (pe_req_eff.use_vd) pe_req_d.hazard_vd[write_list_d[pe_req_eff.vd].vid] |=
+              write_list_d[pe_req_eff.vd].valid;
+
+            /////////////
+            //  Issue  //
+            /////////////
+
+            // Populate the PE request
+            pe_req_eff.hazard_vd  = pe_req_d.hazard_vd;
+            pe_req_eff.hazard_vm  = pe_req_d.hazard_vm;
+            pe_req_eff.hazard_vs1 = pe_req_d.hazard_vs1;
+            pe_req_eff.hazard_vs2 = pe_req_d.hazard_vs2;
+            pe_req_d = pe_req_eff;
 
             // Populate the global hazard table
             global_hazard_table_d[vinsn_id_n] = pe_req_d.hazard_vd  | pe_req_d.hazard_vm |
@@ -380,7 +504,7 @@ module ara_sequencer import ara_pkg::*; import rvv_pkg::*; import cf_math_pkg::i
             // We only issue instructions that take no operands if they have no hazards.
             // Moreover, SLIDE instructions cannot be always chained
             // ToDo: optimize the case for vslide1down, vslide1up (wait 2 cycles, then chain)
-            if (!(|{ara_req_i.use_vs1, ara_req_i.use_vs2, ara_req_i.use_vd_op, !ara_req_i.vm}) &&
+            if (!(|{pe_req_eff.use_vs1, pe_req_eff.use_vs2, pe_req_eff.use_vd_op, !pe_req_eff.vm}) &&
                 |{pe_req_d.hazard_vs1, pe_req_d.hazard_vs2, pe_req_d.hazard_vm, pe_req_d.hazard_vd} ||
                 (pe_req_d.op == VSLIDEUP && |{pe_req_d.hazard_vd, pe_req_d.hazard_vs1, pe_req_d.hazard_vs2}) ||
                 (pe_req_d.op == VSLIDEDOWN && |{pe_req_d.hazard_vs1, pe_req_d.hazard_vs2}))
@@ -392,7 +516,7 @@ module ara_sequencer import ara_pkg::*; import rvv_pkg::*; import cf_math_pkg::i
               ara_req_ready_o = 1'b1;
 
               // Remember that the vector instruction is running
-              unique case (vfu(ara_req_i.op))
+              unique case (vfu(pe_req_eff.op))
                 VFU_LoadUnit : pe_vinsn_running_d[NrLanes + OffsetLoad][vinsn_id_n]  = 1'b1;
                 VFU_StoreUnit: pe_vinsn_running_d[NrLanes + OffsetStore][vinsn_id_n] = 1'b1;
                 VFU_SlideUnit: pe_vinsn_running_d[NrLanes + OffsetSlide][vinsn_id_n] = 1'b1;
@@ -404,25 +528,27 @@ module ara_sequencer import ara_pkg::*; import rvv_pkg::*; import cf_math_pkg::i
               endcase
 
               // Masked vector instructions also run on the mask unit
-              pe_vinsn_running_d[NrLanes + OffsetMask][vinsn_id_n] |= !ara_req_i.vm;
+              pe_vinsn_running_d[NrLanes + OffsetMask][vinsn_id_n] |= !pe_req_eff.vm;
 
               // Some instructions need to wait for an acknowledgment
               // before being committed with Ariane
-              if (is_load(ara_req_i.op) || is_store(ara_req_i.op) || !ara_req_i.use_vd) begin
+              if (is_load(pe_req_eff.op) || is_store(pe_req_eff.op) || !pe_req_eff.use_vd) begin
                 ara_req_ready_o = 1'b0;
                 state_d         = WAIT;
               end
 
               // Issue the instruction
               pe_req_valid_d = 1'b1;
+              // We reissue if reshuffle
+              rs_reissue = pe_req_eff.is_reshuffle;
 
               // Mark that this vector instruction is writing to vector vd
-              if (ara_req_i.use_vd) write_list_d[ara_req_i.vd] = '{vid: vinsn_id_n, valid: 1'b1};
+              if (pe_req_eff.use_vd) write_list_d[pe_req_eff.vd] = '{vid: vinsn_id_n, valid: 1'b1};
 
               // Mark that this loop is reading vs
-              if (ara_req_i.use_vs1) read_list_d[ara_req_i.vs1] = '{vid: vinsn_id_n, valid: 1'b1};
-              if (ara_req_i.use_vs2) read_list_d[ara_req_i.vs2] = '{vid: vinsn_id_n, valid: 1'b1};
-              if (!ara_req_i.vm) read_list_d[VMASK]             = '{vid: vinsn_id_n, valid: 1'b1};
+              if (pe_req_eff.use_vs1) read_list_d[pe_req_eff.vs1] = '{vid: vinsn_id_n, valid: 1'b1};
+              if (pe_req_eff.use_vs2) read_list_d[pe_req_eff.vs2] = '{vid: vinsn_id_n, valid: 1'b1};
+              if (!pe_req_eff.vm) read_list_d[VMASK]             = '{vid: vinsn_id_n, valid: 1'b1};
             end
           end else ara_req_ready_o = 1'b0; // Wait until the PEs are ready
         end
@@ -443,14 +569,24 @@ module ara_sequencer import ara_pkg::*; import rvv_pkg::*; import cf_math_pkg::i
         // Wait for the address translation
         if ((is_load(pe_req_d.op) || is_store(pe_req_d.op)) && addrgen_ack_i) begin
           state_d             = IDLE;
-          ara_req_ready_o     = 1'b1;
-          ara_resp_valid_o    = 1'b1;
-          ara_resp_o.error    = addrgen_error_i;
-          ara_resp_o.error_vl = addrgen_error_vl_i;
+          if (!pe_req_eff.is_reshuffle || ((rs_chunk_cnt_q == ChunksPerReg-1) && rs_phase_d)) begin
+            ara_req_ready_o     = 1'b1;
+            ara_resp_valid_o    = 1'b1;
+            ara_resp_o.error    = addrgen_error_i;
+            ara_resp_o.error_vl = addrgen_error_vl_i;
+            rs_chunk_cnt_d = '0;
+            rs_phase_d = 0;
+          end else begin
+            if (is_load(pe_req_d.op)) begin
+              rs_chunk_cnt_d = rs_chunk_cnt_q + 1;
+            end
+            rs_phase_d = !rs_phase_q;
+            
+          end
         end
 
         // Wait for the scalar result
-        if (!ara_req_i.use_vd && pe_scalar_resp_valid_i) begin
+        if (!pe_req_eff.use_vd && pe_scalar_resp_valid_i) begin
           // Acknowledge the request
           state_d                = IDLE;
           ara_req_ready_o        = 1'b1;
@@ -481,6 +617,9 @@ module ara_sequencer import ara_pkg::*; import rvv_pkg::*; import cf_math_pkg::i
       global_hazard_table_o <= '0;
 
       running_mask_insn_q <= 1'b0;
+
+      rs_phase_q <= 1'b0;
+      rs_chunk_cnt_q <= '0;
     end else begin
       state_q <= state_d;
 
@@ -496,6 +635,9 @@ module ara_sequencer import ara_pkg::*; import rvv_pkg::*; import cf_math_pkg::i
       global_hazard_table_o <= global_hazard_table_d;
 
       running_mask_insn_q <= running_mask_insn_d;
+
+      rs_phase_q <= rs_phase_d;
+      rs_chunk_cnt_q <= rs_chunk_cnt_d;
     end
   end
 
@@ -535,15 +677,16 @@ module ara_sequencer import ara_pkg::*; import rvv_pkg::*; import cf_math_pkg::i
   assign insn_queue_done[VFU_None]      = insn_queue_cnt_up[VFU_None];
 
   // Register the incoming instruction if it is valid
-  assign accepted_insn = ara_req_valid_i & (ara_req_token_q != ara_req_i.token);
+  // assign accepted_insn = ara_req_valid_i & (ara_req_token_q != ara_req_i.token);
+  assign accepted_insn = ara_req_valid_i & (ara_req_token_q != ara_req_i.token) & ~ara_req_i.is_reshuffle;
 
   // The new accepted instruction will not be immediately issued
   assign accepted_insn_stalled = accepted_insn & ~ara_req_ready_o;
 
   // Masked instructions do use the mask unit as well
   always_comb begin
-    target_vfus_vec                = target_vfus(ara_req_i.op);
-    target_vfus_vec[VFU_MaskUnit] |= ~ara_req_i.vm;
+    target_vfus_vec                = target_vfus(pe_req_eff.op);
+    target_vfus_vec[VFU_MaskUnit] |= ~pe_req_eff.vm;
   end
 
   // One counter per VFU
@@ -569,7 +712,8 @@ module ara_sequencer import ara_pkg::*; import rvv_pkg::*; import cf_math_pkg::i
     // Each PE is ready only if it can accept a new instruction in the queue
     assign vinsn_queue_ready[i] = insn_queue_cnt_q[i] < InsnQueueDepth[i];
     // Count up on the right counter
-    assign insn_queue_cnt_up[i] = accepted_insn & target_vfus_vec[i];
+    // assign insn_queue_cnt_up[i] = accepted_insn & target_vfus_vec[i];
+    assign insn_queue_cnt_up[i] = ((accepted_insn|| rs_reissue) & target_vfus_vec[i]);
     // Count down if an instruction was consumed by the PE
     assign insn_queue_cnt_down[i] = insn_queue_done[i];
     // Don't count if one instruction is issued and one is consumed

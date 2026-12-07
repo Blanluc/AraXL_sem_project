@@ -44,7 +44,7 @@ module ara_dispatcher import ara_pkg::*; import rvv_pkg::*; #(
     output logic                                 core_st_pending_o,
     input  logic                                 load_complete_i,
     input  logic                                 store_complete_i,
-    input  logic                                 rs_load_complete_i,
+    input  logic                                 rs_complete_i,
     input  logic                                 store_pending_i
   );
 
@@ -260,8 +260,8 @@ endfunction
   logic store_complete_q;
   `FF(load_complete_q, load_complete_i, 1'b0)
   `FF(store_complete_q, store_complete_i, 1'b0)
-  logic rs_load_complete_q;
-  `FF(rs_load_complete_q, rs_load_complete_i, 1'b0)
+  logic rs_complete_q;
+  `FF(rs_complete_q, rs_complete_i, 1'b0)
 
   // NP2 Slide support
   logic is_stride_np2;
@@ -400,13 +400,23 @@ endfunction
         ara_req_valid_d        = 1'b1;
         ara_req_d.vtype.vsew   = eew_old_buffer_q;
         ara_req_d.op           = VSE;
-        ara_req_d.vstart       = rs_chunk_cnt_q * ((8 * NrLanes) >> ara_req_d.vtype.vsew);
-        ara_req_d.vl           = (rs_chunk_cnt_q + 1) * ((8 * NrLanes) >> ara_req_d.vtype.vsew);
-        ara_req_d.vl_cluster   = (ara_req_d.vl - ara_req_d.vstart) << num_clusters_i;
+        // ara_req_d.vstart       = rs_chunk_cnt_q * ((8 * NrLanes) >> ara_req_d.vtype.vsew);
+        // ara_req_d.vl           = (rs_chunk_cnt_q + 1) * ((8 * NrLanes) >> ara_req_d.vtype.vsew);
+        // ara_req_d.vl_cluster   = (ara_req_d.vl - ara_req_d.vstart) << num_clusters_i;
+        ara_req_d.vl           = VLENB >> ara_req_d.vtype.vsew;
+        ara_req_d.vl_cluster   = ara_req_d.vl << num_clusters_i;
         ara_req_d.use_eew1     = 1'b0;
         ara_req_d.scale_vl     = 1'b1;
 
+        // Set for completion but not used
+        ara_req_d.vd           = vs_buffer_q;
+        ara_req_d.use_vd       = 1'b0;
+        ara_req_d.eew_vs2      = eew_new_buffer_q;
+
         reshuffle_pending_d    = 1;
+
+        // Set eew to new eew
+        eew_d[ara_req_d.vd]    = eew_new_buffer_q;
 
         if (ara_resp_valid_i) begin 
           state_d         = RESHUFFLE_WAIT;
@@ -438,9 +448,15 @@ endfunction
         ara_req_d.vtype.vsew   = eew_new_buffer_q;
         ara_req_d.op           = VLE;
         ara_req_d.use_eew1     = 1'b0;
+        ara_req_d.use_vs1      = 1'b0;
         ara_req_d.vstart     = rs_chunk_cnt_q * ((8 * NrLanes) >> ara_req_d.vtype.vsew);
         ara_req_d.vl         = (rs_chunk_cnt_q + 1) * ((8 * NrLanes) >> ara_req_d.vtype.vsew);
         ara_req_d.vl_cluster = (ara_req_d.vl - ara_req_d.vstart) << num_clusters_i;
+
+        // Set for completion but not used
+        ara_req_d.vs2          = vs_buffer_q;
+        ara_req_d.use_vs2      = 1'b0;
+        ara_req_d.eew_vs2      = eew_old_buffer_q;
         reshuffle_pending_d    = 1;
 
         // Set eew to new eew
@@ -491,26 +507,26 @@ endfunction
 
         // If we come from store, go to load state
         // update rs request only if all the vectors have been reshuffled (when LMUL>1)
-        if (store_complete_q && reshuffle_pending_q) begin
+        if (rs_complete_i) begin
 
           if (rs_lmul_cnt_q == rs_lmul_cnt_limit_q) begin
             // need to know if we have gone through all the chunks
-            if (rs_chunk_cnt_q == ChunksPerReg-1) begin
+            //if (rs_chunk_cnt_q == ChunksPerReg-1) begin
               unique casez (reshuffle_req_q)
                 3'b??1: reshuffle_req_d = {reshuffle_req_q[2:1], 1'b0};
                 3'b?10: reshuffle_req_d = {reshuffle_req_q[2  ], 2'b0};
                 3'b100: reshuffle_req_d =                        3'b0 ;
                 default:;
               endcase
-            end
+            //end
           end
 
-          state_d =RESHUFFLE_LD;
+          // state_d =RESHUFFLE_LD;
         end
 
         // If we come from load, finish reshuffle, respond to acc
         // Ack only when all reshuffles are done
-        if (reshuffle_complete_q ) begin
+        if (rs_complete_i ) begin
           unique case (reshuffle_req_d)
             3'b000 : begin
               reshuffle_complete_d  = 1'b0;
@@ -527,13 +543,13 @@ endfunction
               automatic rvv_instruction_t insn = rvv_instruction_t'(acc_req_i.insn.instr);
               // Prepare the information to reshuffle the vector registers during the next cycles
               // Reshuffle in the following order: vd, v2, v1. The order is arbitrary.
-              if (rs_chunk_cnt_q != ChunksPerReg-1) begin
-                rs_chunk_cnt_d = rs_chunk_cnt_q + 1;
-              end else begin
+              //if (rs_chunk_cnt_q != ChunksPerReg-1) begin
+                //rs_chunk_cnt_d = rs_chunk_cnt_q + 1;
+              //end else begin
                 rs_chunk_cnt_d = '0;
                 if (rs_lmul_cnt_q == rs_lmul_cnt_limit_q) begin
                     rs_lmul_cnt_d = '0;
-                    unique casez (reshuffle_req_q)
+                    unique casez (reshuffle_req_d)
                       3'b??1: begin
                         eew_old_buffer_d = eew_q[insn.vmem_type.rd];
                         eew_new_buffer_d = ara_req_d.vtype.vsew;
@@ -557,7 +573,7 @@ endfunction
                   rs_lmul_cnt_d = rs_lmul_cnt_q + 1;
                   eew_old_buffer_d = eew_q[vs_buffer_d];
                 end
-              end
+              //end
               ara_req_valid_d      = 1'b0;
               reshuffle_complete_d = 1'b0;
               state_d              = RESHUFFLE_ST;
@@ -3431,9 +3447,9 @@ endfunction
       store_zero_vl    = is_vstore;
     end
 
-    acc_resp_o.load_complete = (~rs_load_complete_q) ? load_zero_vl | load_complete_q : '0;
+    acc_resp_o.load_complete = (~rs_complete_q) ? load_zero_vl | load_complete_q : '0;
     acc_resp_o.store_complete = reshuffle_pending_q ? '0 : store_zero_vl | store_complete_q;
-    if (reshuffle_pending_q && rs_load_complete_i) begin
+    if (reshuffle_pending_q && rs_complete_i) begin
       reshuffle_complete_d = '1;
       reshuffle_pending_d  = '0;
     end
