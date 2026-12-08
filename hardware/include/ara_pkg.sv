@@ -454,7 +454,6 @@ package ara_pkg;
     vlen_cluster_t    vl;
     logic             use_eew1;
     ara_op_e          op;
-    logic             is_reshuffle;
     vlen_t            vstart;
   } cluster_metadata_t;
 

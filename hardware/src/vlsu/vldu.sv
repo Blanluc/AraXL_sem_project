@@ -546,15 +546,4 @@ module vldu import ara_pkg::*; import rvv_pkg::*; #(
 `endif
 `endif
 
-// synthesis translate_off
-// always_ff @(posedge clk_i) begin
-//   if (rst_ni && vinsn_commit_valid && vinsn_commit.is_reshuffle && (|(ldu_result_req_o & ldu_result_gnt_i)))
-//     $display("[RS-VLDU] %t cl=%0d id=%0d vd=%0d vstart=%0d vl=%0d sew=%0d | l0: addr=%0d be=%b data=%h | l1: addr=%0d be=%b data=%h",
-//              $time, cluster_id_i, vinsn_commit.id, vinsn_commit.vd,
-//              vinsn_commit.vstart, vinsn_commit.vl, vinsn_commit.vtype.vsew,
-//              ldu_result_addr_o[0], ldu_result_be_o[0], ldu_result_wdata_o[0],
-//              ldu_result_addr_o[1], ldu_result_be_o[1], ldu_result_wdata_o[1]);
-// end
-// synthesis translate_on
-
 endmodule : vldu

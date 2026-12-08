@@ -128,6 +128,9 @@ module vlsu import ara_pkg::*; import rvv_pkg::*; #(
   logic             ldu_axi_addrgen_req_ready;
   logic             stu_axi_addrgen_req_ready;
 
+  addrgen_axi_req_t ldu_axi_addrgen_req, stu_axi_addrgen_req;
+  logic             ldu_axi_addrgen_req_valid, stu_axi_addrgen_req_valid;
+
   addrgen #(
     .NrLanes     (NrLanes     ),
     .AxiDataWidth(AxiDataWidth),
@@ -165,10 +168,13 @@ module vlsu import ara_pkg::*; import rvv_pkg::*; #(
     .addrgen_operand_valid_i    (addrgen_operand_valid_i    ),
     .addrgen_operand_ready_o    (addrgen_operand_ready_o    ),
     // Interface with the load/store units
-    .axi_addrgen_req_o          (axi_addrgen_req            ),
-    .axi_addrgen_req_valid_o    (axi_addrgen_req_valid      ),
-    .ldu_axi_addrgen_req_ready_i(ldu_axi_addrgen_req_ready  ),
-    .stu_axi_addrgen_req_ready_i(stu_axi_addrgen_req_ready  )
+    .ldu_axi_addrgen_req_o      (ldu_axi_addrgen_req       ),
+    .ldu_axi_addrgen_req_valid_o(ldu_axi_addrgen_req_valid ),
+    .ldu_axi_addrgen_req_ready_i(ldu_axi_addrgen_req_ready ),
+    .stu_axi_addrgen_req_o      (stu_axi_addrgen_req       ),
+    .stu_axi_addrgen_req_valid_o(stu_axi_addrgen_req_valid ),
+    .stu_axi_addrgen_req_ready_i(stu_axi_addrgen_req_ready )
+
   );
 
   ////////////////////////
@@ -199,8 +205,8 @@ module vlsu import ara_pkg::*; import rvv_pkg::*; #(
     .pe_req_ready_o         (pe_req_ready_o[OffsetLoad]),
     .pe_resp_o              (pe_resp_o[OffsetLoad]     ),
     // Interface with the address generator
-    .axi_addrgen_req_i      (axi_addrgen_req           ),
-    .axi_addrgen_req_valid_i(axi_addrgen_req_valid     ),
+    .axi_addrgen_req_i      (ldu_axi_addrgen_req      ),
+    .axi_addrgen_req_valid_i(ldu_axi_addrgen_req_valid),
     .axi_addrgen_req_ready_o(ldu_axi_addrgen_req_ready ),
     // Interface with the Mask unit
     .mask_i                 (mask_i                    ),
@@ -248,8 +254,8 @@ module vlsu import ara_pkg::*; import rvv_pkg::*; #(
     .pe_req_ready_o         (pe_req_ready_o[OffsetStore]),
     .pe_resp_o              (pe_resp_o[OffsetStore]     ),
     // Interface with the address generator
-    .axi_addrgen_req_i      (axi_addrgen_req            ),
-    .axi_addrgen_req_valid_i(axi_addrgen_req_valid      ),
+    .axi_addrgen_req_i      (stu_axi_addrgen_req      ),
+    .axi_addrgen_req_valid_i(stu_axi_addrgen_req_valid),
     .axi_addrgen_req_ready_o(stu_axi_addrgen_req_ready  ),
     // Interface with the Mask unit
     .mask_i                 (mask_i                     ),

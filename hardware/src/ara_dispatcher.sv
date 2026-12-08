@@ -3458,4 +3458,13 @@ endfunction
     ara_req_d.token = (ara_req_valid_o && ara_req_ready_i) ? ~ara_req_o.token : ara_req_o.token;
   end: p_decoder
 
+  // int unsigned rs_cyc;
+  // always_ff @(posedge clk_i) begin
+  //   if (state_q inside {RESHUFFLE_ST, RESHUFFLE_WAIT, RESHUFFLE_LD}) rs_cyc <= rs_cyc + 1;
+  //   else if (state_q == NORMAL_OPERATION && rs_cyc != 0) begin
+  //     $display("[RS] reshuffle took %0d cycles", rs_cyc);
+  //     rs_cyc <= 0;
+  //   end
+  // end
+
 endmodule : ara_dispatcher

@@ -257,20 +257,33 @@ module ara_sequencer import ara_pkg::*; import rvv_pkg::*; import cf_math_pkg::i
 
   // Reshuffle 
   // Determines if we are in reshuffle load or store
-  logic rs_phase_q, rs_phase_d;
+  logic rs_phase;
   // Effective request
   pe_req_t pe_req_eff;
-  logic [8:0] rs_chunk_cnt_d, rs_chunk_cnt_q;
+  localparam int unsigned ChunksPerReg = VLENB / NrLanes / 8;
+  localparam int unsigned RsCntW       = $clog2(ChunksPerReg + 1);
+  
+  logic [RsCntW-1:0] rs_st_cnt_q, rs_st_cnt_d; // stores issued for this register
+  logic [RsCntW-1:0] rs_ld_cnt_q, rs_ld_cnt_d; // loads issued
+  logic [RsCntW:0]   rs_ack_cnt_q, rs_ack_cnt_d; // addrgen acks seen (reshuffle only)
+  logic [NrVInsn-1:0] rs_inflight_q, rs_inflight_d; // ids of reshuffle in flight
   rvv_pkg::vtype_t rs_vtype_ld;
   vlen_t rs_vstart;
   vlen_t rs_vl;
-  localparam int unsigned ChunksPerReg = VLENB / NrLanes / 8;
   logic rs_reissue;
 
-  wire vew_e rs_sew = rs_phase_q ? rs_vtype_ld.vsew : ara_req_i.vtype.vsew;
+  // Reshuffle Issue order: ST0, ST1, LD0, ST2, LD1, ... ST15, LD14, LD15 (at most 2 chunks outstanding cuz 2 buffs)
+  logic rs_next_is_st;
+  assign rs_next_is_st = (rs_st_cnt_q < ChunksPerReg) && (rs_st_cnt_q <= rs_ld_cnt_q + 1);
+  assign rs_phase      = !rs_next_is_st;
 
-  assign rs_vstart = rs_chunk_cnt_q * ((8*NrLanes) >> rs_sew);
-  assign rs_vl     = (rs_chunk_cnt_q + 1) * ((8*NrLanes) >> rs_sew);
+  logic [RsCntW-1:0] rs_chunk;
+  assign rs_chunk = rs_next_is_st ? rs_st_cnt_q : rs_ld_cnt_q;
+
+  wire vew_e rs_sew = rs_phase ? rs_vtype_ld.vsew : ara_req_i.vtype.vsew;
+
+  assign rs_vstart = vlen_t'(rs_chunk) * ((8*NrLanes) >> rs_sew);
+  assign rs_vl     = (vlen_t'(rs_chunk) + 1) * ((8*NrLanes) >> rs_sew);
 
   ///////
 
@@ -299,8 +312,10 @@ module ara_sequencer import ara_pkg::*; import rvv_pkg::*; import cf_math_pkg::i
     rs_vtype_ld = ara_req_i.vtype;
     rs_vtype_ld.vsew = ara_req_i.eew_vs2;
 
-    rs_chunk_cnt_d = rs_chunk_cnt_q;
-    rs_phase_d = rs_phase_q;
+    rs_st_cnt_d   = rs_st_cnt_q;
+    rs_ld_cnt_d   = rs_ld_cnt_q;
+    rs_ack_cnt_d  = rs_ack_cnt_q;
+    rs_inflight_d = rs_inflight_q & vinsn_running_q;
 
     rs_reissue = 1'b0;
 
@@ -315,7 +330,7 @@ module ara_sequencer import ara_pkg::*; import rvv_pkg::*; import cf_math_pkg::i
 
     // Populate effective request
     if (ara_req_i.is_reshuffle ) begin
-      if (rs_phase_q) begin
+      if (rs_phase) begin
           pe_req_eff = '{
               id            : vinsn_id_n,
               op            : VLE,
@@ -350,7 +365,7 @@ module ara_sequencer import ara_pkg::*; import rvv_pkg::*; import cf_math_pkg::i
               vstart        : rs_vstart,
               vtype         : rs_vtype_ld,
               is_reshuffle  : ara_req_i.is_reshuffle,
-              rs_ld_last    : (rs_chunk_cnt_q == ChunksPerReg - 1),
+              rs_ld_last    : (rs_ld_cnt_q == ChunksPerReg - 1),
               hazard_vd     : pe_req_d.hazard_vd,
               hazard_vm     : pe_req_d.hazard_vm,
               hazard_vs1    : pe_req_d.hazard_vs1,
@@ -486,6 +501,14 @@ module ara_sequencer import ara_pkg::*; import rvv_pkg::*; import cf_math_pkg::i
             if (pe_req_eff.use_vd) pe_req_d.hazard_vd[write_list_d[pe_req_eff.vd].vid] |=
               write_list_d[pe_req_eff.vd].valid;
 
+
+            if (ara_req_i.is_reshuffle) begin
+              pe_req_d.hazard_vs1 &= ~rs_inflight_q;
+              pe_req_d.hazard_vs2 &= ~rs_inflight_q;
+              pe_req_d.hazard_vd  &= ~rs_inflight_q;
+              pe_req_d.hazard_vm  &= ~rs_inflight_q;
+            end
+
             /////////////
             //  Issue  //
             /////////////
@@ -530,9 +553,19 @@ module ara_sequencer import ara_pkg::*; import rvv_pkg::*; import cf_math_pkg::i
               // Masked vector instructions also run on the mask unit
               pe_vinsn_running_d[NrLanes + OffsetMask][vinsn_id_n] |= !pe_req_eff.vm;
 
+              // Reshuffle uops are issued back to back. The dispatcher request stays
+              // pending until the last addrgen ack (see the ack accounting below)
+              if (pe_req_eff.is_reshuffle) begin
+                ara_req_ready_o = 1'b0;
+                if (rs_next_is_st) rs_st_cnt_d = rs_st_cnt_q + 1;
+                else               rs_ld_cnt_d = rs_ld_cnt_q + 1;
+                rs_inflight_d[vinsn_id_n] = 1'b1;
+                // After the last uop is issued, wait for the remaining acks
+                if (rs_st_cnt_d == ChunksPerReg && rs_ld_cnt_d == ChunksPerReg) state_d = WAIT;
+               
               // Some instructions need to wait for an acknowledgment
               // before being committed with Ariane
-              if (is_load(pe_req_eff.op) || is_store(pe_req_eff.op) || !pe_req_eff.use_vd) begin
+              end else if (is_load(pe_req_eff.op) || is_store(pe_req_eff.op) || !pe_req_eff.use_vd) begin
                 ara_req_ready_o = 1'b0;
                 state_d         = WAIT;
               end
@@ -567,22 +600,23 @@ module ara_sequencer import ara_pkg::*; import rvv_pkg::*; import cf_math_pkg::i
           pe_req_valid_d = 1'b0;
 
         // Wait for the address translation
-        if ((is_load(pe_req_d.op) || is_store(pe_req_d.op)) && addrgen_ack_i) begin
-          state_d             = IDLE;
-          if (!pe_req_eff.is_reshuffle || ((rs_chunk_cnt_q == ChunksPerReg-1) && rs_phase_d)) begin
-            ara_req_ready_o     = 1'b1;
-            ara_resp_valid_o    = 1'b1;
-            ara_resp_o.error    = addrgen_error_i;
-            ara_resp_o.error_vl = addrgen_error_vl_i;
-            rs_chunk_cnt_d = '0;
-            rs_phase_d = 0;
-          end else begin
-            if (is_load(pe_req_d.op)) begin
-              rs_chunk_cnt_d = rs_chunk_cnt_q + 1;
+        if (ara_req_i.is_reshuffle) begin
+          // The 2*ChunksPerReg acks of a reshuffled register arrive in issue order
+          if (addrgen_ack_i) begin
+            if (rs_ack_cnt_q == 2*ChunksPerReg - 1) begin
+              state_d             = IDLE;
+              ara_req_ready_o     = 1'b1;
+              ara_resp_valid_o    = 1'b1;
+              ara_resp_o.error    = addrgen_error_i;
+              ara_resp_o.error_vl = addrgen_error_vl_i;
             end
-            rs_phase_d = !rs_phase_q;
-            
           end
+        end else if ((is_load(pe_req_d.op) || is_store(pe_req_d.op)) && addrgen_ack_i) begin
+          state_d             = IDLE;
+          ara_req_ready_o     = 1'b1;
+          ara_resp_valid_o    = 1'b1;
+          ara_resp_o.error    = addrgen_error_i;
+          ara_resp_o.error_vl = addrgen_error_vl_i;
         end
 
         // Wait for the scalar result
@@ -596,6 +630,17 @@ module ara_sequencer import ara_pkg::*; import rvv_pkg::*; import cf_math_pkg::i
         end
       end
     endcase
+
+    // Reshuffle ack accounting
+    if (ara_req_valid_i && ara_req_i.is_reshuffle && addrgen_ack_i)
+      rs_ack_cnt_d = rs_ack_cnt_q + 1;
+    // Burst finished: re arm for the next reg
+    if (ara_req_valid_i && ara_req_i.is_reshuffle && ara_resp_valid_o) begin
+      rs_st_cnt_d   = '0;
+      rs_ld_cnt_d   = '0;
+      rs_ack_cnt_d  = '0;
+      rs_inflight_d = '0;
+    end
 
     // Update the global hazard table
     for (int id = 0; id < NrVInsn; id++) global_hazard_table_d[id] &= vinsn_running_d;
@@ -618,8 +663,10 @@ module ara_sequencer import ara_pkg::*; import rvv_pkg::*; import cf_math_pkg::i
 
       running_mask_insn_q <= 1'b0;
 
-      rs_phase_q <= 1'b0;
-      rs_chunk_cnt_q <= '0;
+      rs_st_cnt_q    <= '0;
+      rs_ld_cnt_q    <= '0;
+      rs_ack_cnt_q   <= '0;
+      rs_inflight_q  <= '0;
     end else begin
       state_q <= state_d;
 
@@ -636,8 +683,10 @@ module ara_sequencer import ara_pkg::*; import rvv_pkg::*; import cf_math_pkg::i
 
       running_mask_insn_q <= running_mask_insn_d;
 
-      rs_phase_q <= rs_phase_d;
-      rs_chunk_cnt_q <= rs_chunk_cnt_d;
+      rs_st_cnt_q    <= rs_st_cnt_d;
+      rs_ld_cnt_q    <= rs_ld_cnt_d;
+      rs_ack_cnt_q   <= rs_ack_cnt_d;
+      rs_inflight_q  <= rs_inflight_d;
     end
   end
 
