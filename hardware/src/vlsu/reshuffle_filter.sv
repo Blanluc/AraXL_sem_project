@@ -274,7 +274,7 @@ module reshuffle_filter import ara_pkg::*; import rvv_pkg::*;  #(
         end else begin
           axi_resp_d[j].r_valid = rs_r_valid;
           axi_resp_d[j].r.data  = rs_buffer[rs_rd_sel_q][rs_r_count_q][j];
-          axi_resp_d[j].r.id    = ar_id_fifo_q[ar_rd_ptr_q][j];
+          axi_resp_d[j].r.id    = ar_id_fifo_q[ar_rd_ptr_q][j]; // indicates VLE or VSE
           axi_resp_d[j].r.resp  = 2'b00;
           axi_resp_d[j].r.user  = '0;
           axi_resp_d[j].r.last  = (rs_r_count_q == DEPTH-1);
