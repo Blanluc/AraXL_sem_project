@@ -155,8 +155,7 @@ endfunction
   typedef enum logic [3:0] {
     NORMAL_OPERATION,
     WAIT_IDLE,
-    RESHUFFLE_ST,
-    RESHUFFLE_LD,
+    RESHUFFLE,
     RESHUFFLE_WAIT,
     SLDU_SEQUENCER
   } state_e;
@@ -375,11 +374,11 @@ endfunction
         if (ara_idle_i) state_d = NORMAL_OPERATION;
       end
 
-      ///////////////////////
-      //  RESHUFFLE STORE  //
-      ///////////////////////
+      ////////////////
+      //  RESHUFFLE //
+      ////////////////
 
-      RESHUFFLE_ST: begin
+      RESHUFFLE: begin
         automatic rvv_instruction_t insn = rvv_instruction_t'(acc_req_i.insn.instr);
 
         // The instruction is a store
@@ -426,52 +425,6 @@ endfunction
       end
 
       //////////////////////
-      //  RESHUFFLE LOAD  //
-      //////////////////////
-
-      RESHUFFLE_LD: begin
-        automatic rvv_instruction_t insn = rvv_instruction_t'(acc_req_i.insn.instr);
-
-        // The instruction is a load
-        is_vload               = 1'b1;
-        ignore_zero_vl_check   = 1'b1;
-
-        // Wait before acknowledging this instruction
-        acc_resp_o.req_ready   = 1'b0;
-        ara_req_d.scale_vl     = 1'b1;
-        ara_req_d.is_reshuffle = 1'b1;
-        ara_req_d.use_vd       = 1'b1;
-        ara_req_d.vd           = vs_buffer_q;
-        ara_req_d.vm           = 1;
-        ara_req_d.scalar_op    = 64'h8FFF_0000;
-        ara_req_valid_d        = ~reshuffle_ld_issued_q;
-        ara_req_d.vtype.vsew   = eew_new_buffer_q;
-        ara_req_d.op           = VLE;
-        ara_req_d.use_eew1     = 1'b0;
-        ara_req_d.use_vs1      = 1'b0;
-        ara_req_d.vstart     = rs_chunk_cnt_q * ((8 * NrLanes) >> ara_req_d.vtype.vsew);
-        ara_req_d.vl         = (rs_chunk_cnt_q + 1) * ((8 * NrLanes) >> ara_req_d.vtype.vsew);
-        ara_req_d.vl_cluster = (ara_req_d.vl - ara_req_d.vstart) << num_clusters_i;
-
-        // Set for completion but not used
-        ara_req_d.vs2          = vs_buffer_q;
-        ara_req_d.use_vs2      = 1'b0;
-        ara_req_d.eew_vs2      = eew_old_buffer_q;
-        reshuffle_pending_d    = 1;
-
-        // Set eew to new eew
-        eew_d[ara_req_d.vd]    = eew_new_buffer_q;
-
-        if (ara_resp_valid_i) begin
-            state_d               = RESHUFFLE_WAIT;
-            reshuffle_ld_issued_d = 1'b0;  // Reset flag for next reshuffle
-        end else if (ara_req_ready_i) begin
-            reshuffle_ld_issued_d = 1'b1;  // Mark issued once backend accepts
-        end
-
-      end
-
-      //////////////////////
       //  RESHUFFLE WAIT  //
       //////////////////////
 
@@ -501,7 +454,7 @@ endfunction
                 endcase
 
           rs_lmul_cnt_d   = rs_lmul_cnt_q + 1;
-          state_d         = RESHUFFLE_ST;
+          state_d         = RESHUFFLE;
           ara_req_valid_d = 1'b0;
         end
 
@@ -576,7 +529,7 @@ endfunction
               //end
               ara_req_valid_d      = 1'b0;
               reshuffle_complete_d = 1'b0;
-              state_d              = RESHUFFLE_ST;
+              state_d              = RESHUFFLE;
               ara_req_valid_d      = 1'b0;            
             end
           endcase
@@ -586,7 +539,7 @@ endfunction
       end
     endcase
 
-    if (state_d == NORMAL_OPERATION && state_q != RESHUFFLE_LD && state_q != RESHUFFLE_ST && state_q != RESHUFFLE_WAIT) begin
+    if (state_d == NORMAL_OPERATION && state_q != RESHUFFLE && state_q != RESHUFFLE_WAIT) begin
 
       ara_req_d.is_reshuffle = 1'b0;
 
@@ -3383,7 +3336,7 @@ endfunction
 
         // Reshuffle
         if (~store_pending_i) begin
-          state_d = RESHUFFLE_ST;
+          state_d = RESHUFFLE;
         end
       end
     end
@@ -3395,7 +3348,7 @@ endfunction
     end
 
     // Update the EEW
-    if (state_q != RESHUFFLE_LD && state_q != RESHUFFLE_ST && state_q != RESHUFFLE_WAIT) begin
+    if (state_q != RESHUFFLE && state_q != RESHUFFLE_WAIT) begin
       if (ara_req_d.use_vd && ara_req_ready_i) begin
         unique case (ara_req_d.emul)
           LMUL_1: begin
