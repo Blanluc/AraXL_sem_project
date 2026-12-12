@@ -261,6 +261,9 @@ module operand_requester import ara_pkg::*; import rvv_pkg::*; #(
       assign operand_requester_gnt[bank] = operand_gnt[bank][requester];
     end
 
+    vlen_t req_vl_eff;
+    assign req_vl_eff = operand_request_i[requester].vl - operand_request_i[requester].vstart;
+
     // Did we issue a word to this operand queue?
     assign operand_issued_o[requester] = |(operand_requester_gnt);
 
@@ -296,10 +299,10 @@ module operand_requester import ara_pkg::*; import rvv_pkg::*; #(
               // This reasoning cannot be applied also to widening instructions, which modify vsew
               // treating it as the EEW of vd
               vl       : (operand_request_i[requester].scale_vl) ?
-                           ((operand_request_i[requester].vl <<
+                           ((req_vl_eff <<
                            operand_request_i[requester].vtype.vsew) >>
                            operand_request_i[requester].eew) :
-                           operand_request_i[requester].vl,
+                           req_vl_eff,
               conv     : operand_request_i[requester].conv,
               ntr_red  : operand_request_i[requester].cvt_resize,
               target_fu: operand_request_i[requester].target_fu,
@@ -321,10 +324,10 @@ module operand_requester import ara_pkg::*; import rvv_pkg::*; #(
               // This reasoning cannot be applied also to widening instructions, which modify vsew
               // treating it as the EEW of vd
               len         : (operand_request_i[requester].scale_vl) ?
-                              ((operand_request_i[requester].vl <<
+                              ((req_vl_eff <<
                               operand_request_i[requester].vtype.vsew) >>
                               operand_request_i[requester].eew) :
-                              operand_request_i[requester].vl,
+                              req_vl_eff,
               vew         : operand_request_i[requester].eew,
               hazard      : operand_request_i[requester].hazard,
               is_widening : operand_request_i[requester].cvt_resize == CVT_WIDE,
@@ -335,7 +338,7 @@ module operand_requester import ara_pkg::*; import rvv_pkg::*; #(
               requester_d.len = 1;
 
             // Mute the requisition if the vl is zero
-            if (operand_request_i[requester].vl == '0) begin
+            if (req_vl_eff == '0) begin
               state_d                              = IDLE;
               operand_queue_cmd_valid_o[requester] = 1'b0;
             end
@@ -385,10 +388,10 @@ module operand_requester import ara_pkg::*; import rvv_pkg::*; #(
                 operand_queue_cmd_o[requester] = '{
                   eew      : operand_request_i[requester].eew,
                   vl       : (operand_request_i[requester].scale_vl) ?
-                               ((operand_request_i[requester].vl <<
+                               ((req_vl_eff <<
                                operand_request_i[requester].vtype.vsew) >>
                                operand_request_i[requester].eew) :
-                               operand_request_i[requester].vl,
+                               req_vl_eff,
                   conv     : operand_request_i[requester].conv,
                   ntr_red  : operand_request_i[requester].cvt_resize,
                   target_fu: operand_request_i[requester].target_fu,
@@ -406,10 +409,10 @@ module operand_requester import ara_pkg::*; import rvv_pkg::*; #(
                   (operand_request_i[requester].vstart >>
                     (int'(EW64) - int'(operand_request_i[requester].eew))),
                   len    : (operand_request_i[requester].scale_vl) ?
-                             ((operand_request_i[requester].vl <<
+                             ((req_vl_eff <<
                              operand_request_i[requester].vtype.vsew) >>
                              operand_request_i[requester].eew) :
-                             operand_request_i[requester].vl,
+                             req_vl_eff,
                   vew    : operand_request_i[requester].eew,
                   hazard : operand_request_i[requester].hazard,
                   default: '0

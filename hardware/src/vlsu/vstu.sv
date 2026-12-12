@@ -284,9 +284,11 @@ module vstu import ara_pkg::*; import rvv_pkg::*; #(
       else
         vinsn_queue_d.issue_pnt += 1;
 
-      if (vinsn_queue_d.issue_cnt != 0)
-        issue_cnt_d = vinsn_queue_q.vinsn[vinsn_queue_d.issue_pnt].vl <<
-          int'(vinsn_queue_q.vinsn[vinsn_queue_d.issue_pnt].vtype.vsew);
+      if (vinsn_queue_d.issue_cnt != 0) begin
+        issue_cnt_d = (vinsn_queue_q.vinsn[vinsn_queue_d.issue_pnt].vl -
+              vinsn_queue_q.vinsn[vinsn_queue_d.issue_pnt].vstart)
+            << int'(vinsn_queue_q.vinsn[vinsn_queue_d.issue_pnt].vtype.vsew);
+      end
     end
 
     ////////////////////////////
@@ -300,7 +302,7 @@ module vstu import ara_pkg::*; import rvv_pkg::*; #(
       axi_b_ready_o = 1'b1;
 
       // Mark the vector instruction as being done
-      if (vinsn_queue_d.issue_pnt != vinsn_queue_d.commit_pnt) begin
+      if (vinsn_queue_d.commit_cnt != vinsn_queue_d.issue_cnt) begin
         // Signal complete store
         store_complete_o = 1'b1;
         
@@ -325,8 +327,9 @@ module vstu import ara_pkg::*; import rvv_pkg::*; #(
       vinsn_running_d[pe_req_i.id]                  = 1'b1;
 
       // Initialize counters
-      if (vinsn_queue_d.issue_cnt == '0)
-        issue_cnt_d = pe_req_i.vl << int'(pe_req_i.vtype.vsew);
+      if (vinsn_queue_d.issue_cnt == '0) begin
+        issue_cnt_d = (pe_req_i.vl - pe_req_i.vstart) << int'(pe_req_i.vtype.vsew);
+      end
 
       // Bump pointers and counters of the vector instruction queue
       vinsn_queue_d.accept_pnt += 1;

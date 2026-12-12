@@ -28,7 +28,7 @@ module vldu import ara_pkg::*; import rvv_pkg::*; #(
     output logic                           axi_r_ready_o,
     // Interface with dispatcher
     output logic                           load_complete_o,
-    output logic                           rs_load_complete_o,
+    output logic                           rs_ld_complete_o,
     // Interface with the main sequencer
     input  pe_req_t                        pe_req_i,
     input  logic                           pe_req_valid_i,
@@ -221,7 +221,7 @@ module vldu import ara_pkg::*; import rvv_pkg::*; #(
     axi_r_ready_o           = 1'b0;
     mask_ready_o            = 1'b0;
     load_complete_o         = 1'b0;
-    rs_load_complete_o         = 1'b0;
+    rs_ld_complete_o         = 1'b0;
 
     // Inform the main sequencer if we are idle
     pe_req_ready_o = !vinsn_queue_full;
@@ -346,9 +346,11 @@ module vldu import ara_pkg::*; import rvv_pkg::*; #(
           vinsn_queue_d.issue_pnt += 1;
 
         // Prepare for the next vector instruction
-        if (vinsn_queue_d.issue_cnt != 0)
-          issue_cnt_d = vinsn_queue_q.vinsn[vinsn_queue_d.issue_pnt].vl << int'(vinsn_queue_q.vinsn[
-              vinsn_queue_d.issue_pnt].vtype.vsew);
+        if (vinsn_queue_d.issue_cnt != 0) begin
+          issue_cnt_d  = (vinsn_queue_q.vinsn[vinsn_queue_d.issue_pnt].vl -
+                vinsn_queue_q.vinsn[vinsn_queue_d.issue_pnt].vstart)
+               << int'(vinsn_queue_q.vinsn[vinsn_queue_d.issue_pnt].vtype.vsew);
+        end
       end
     end else if (axi_r_valid_i && !vinsn_issue_valid) begin
       // Just ignore packets if vl=0 for this cluster
@@ -407,9 +409,11 @@ module vldu import ara_pkg::*; import rvv_pkg::*; #(
       pe_resp.vinsn_done[vinsn_commit.id] = 1'b1;
 
       // Signal complete load
-      load_complete_o = 1'b1;
+      if (!vinsn_queue_q.vinsn[vinsn_queue_d.commit_pnt].is_reshuffle) begin
+        load_complete_o = 1'b1;
+      end
       if (vinsn_queue_q.vinsn[vinsn_queue_d.commit_pnt].is_reshuffle) begin
-        rs_load_complete_o = 1'b1;
+        rs_ld_complete_o = 1'b1;
       end
 
       // Update the commit counters and pointers
@@ -420,9 +424,11 @@ module vldu import ara_pkg::*; import rvv_pkg::*; #(
         vinsn_queue_d.commit_pnt += 1;
 
       // Update the commit counter for the next instruction
-      if (vinsn_queue_d.commit_cnt != '0)
-        commit_cnt_d = vinsn_queue_q.vinsn[vinsn_queue_d.commit_pnt].vl << int'(vinsn_queue_q.vinsn[
-            vinsn_queue_d.commit_pnt].vtype.vsew);
+      if (vinsn_queue_d.commit_cnt != '0) begin
+          commit_cnt_d = (vinsn_queue_q.vinsn[vinsn_queue_d.commit_pnt].vl -
+              vinsn_queue_q.vinsn[vinsn_queue_d.commit_pnt].vstart)
+              << int'(vinsn_queue_q.vinsn[vinsn_queue_d.commit_pnt].vtype.vsew);
+      end
     end
 
     //////////////////////////////
@@ -435,10 +441,12 @@ module vldu import ara_pkg::*; import rvv_pkg::*; #(
       vinsn_running_d[pe_req_i.id]                  = 1'b1;
 
       // Initialize counters
-      if (vinsn_queue_d.issue_cnt == '0)
-        issue_cnt_d = pe_req_i.vl << int'(pe_req_i.vtype.vsew);
-      if (vinsn_queue_d.commit_cnt == '0)
-        commit_cnt_d = pe_req_i.vl << int'(pe_req_i.vtype.vsew);
+      if (vinsn_queue_d.issue_cnt == '0) begin
+        issue_cnt_d  = (pe_req_i.vl - pe_req_i.vstart) << int'(pe_req_i.vtype.vsew);
+      end
+      if (vinsn_queue_d.commit_cnt == '0) begin
+        commit_cnt_d = (pe_req_i.vl - pe_req_i.vstart) << int'(pe_req_i.vtype.vsew);
+      end
 
       // Bump pointers and counters of the vector instruction queue
       vinsn_queue_d.accept_pnt += 1;

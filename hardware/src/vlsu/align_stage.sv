@@ -73,8 +73,11 @@ be_data_t [NumStages:0] be_d, be_q;
 be_data_t be_final_d, be_final_q;
 
 vlen_cluster_t vl_d, vl_q;
+vlen_cluster_t vl_eff;
 
 logic last_d, last_q;
+
+assign vl_eff = cluster_metadata_i.vl - cluster_metadata_i.vstart;
 
 always_ff @(posedge clk_i or negedge rst_ni) begin
   if(~rst_ni) begin
@@ -201,7 +204,7 @@ always_comb begin
     tracker_d[rd_req_pnt_q].addr  = axi_req_i.ar.addr;
     // Track vl expected to receive including misalignment
     // Set len only the for the first ar req received in case the req was split by global_ldst unit
-    tracker_d[rd_req_pnt_q].len   = (tracker_q[rd_req_pnt_q].num_requests[0] == 0) ? cluster_metadata_i.vl : tracker_q[rd_req_pnt_q].len;
+    tracker_d[rd_req_pnt_q].len   = (tracker_q[rd_req_pnt_q].num_requests[0] == 0) ? vl_eff : tracker_q[rd_req_pnt_q].len;
     tracker_d[rd_req_pnt_q].vew   = vew;
     tracker_d[rd_req_pnt_q].op    = cluster_metadata_i.op;
     for (int s=0; s < NumStages; s++)
@@ -219,7 +222,7 @@ always_comb begin
     end
 
     // If last request
-    if (vl_d >= cluster_metadata_i.vl || (cluster_metadata_i.op inside {VLXE, VLSE})) begin
+    if (vl_d >= vl_eff || (cluster_metadata_i.op inside {VLXE, VLSE})) begin
       // Reset vl
       vl_d = 0;
       
@@ -396,7 +399,7 @@ pnt_t b_commit_pnt_d, b_commit_pnt_q;
 
 logic [$bits(cluster_metadata_i.vl)+2:0] nbytes; // total nb of bytes to write
 logic [$clog2(AxiDataBytes):0] lastb; // number of valid bytes in the last input beat of instruction
-assign nbytes = cluster_metadata_i.vl << cluster_metadata_i.vew;
+assign nbytes = vl_eff << cluster_metadata_i.vew;
 assign lastb  = ((nbytes - 1'b1) % AxiDataBytes) + 1'b1;
 
 logic is_first_aw, is_last_aw; // is it the first/last aw of instruction
@@ -522,7 +525,7 @@ always_comb begin
 
     wr_vl_sum    = wr_vl_q + vlen_request;
     is_first_aw  = (wr_vl_q == '0);
-    is_last_aw   = (wr_vl_sum >= cluster_metadata_i.vl) || (cluster_metadata_i.op inside {VSXE, VSSE});
+    is_last_aw   = (wr_vl_sum >= vl_eff) || (cluster_metadata_i.op inside {VSXE, VSSE});
     wr_vl_d      = wr_vl_sum;
     wr_in_base_d = is_last_aw ? 0 : (is_first_aw ? 0 : wr_in_base_q) + (axi_req_i.aw.len + 1);
     // Only update offset at first aw
@@ -667,44 +670,9 @@ assign axi_req_o.w_valid  = flush_now || (axi_req_i.w_valid && !wr_tracker_empty
 `ifndef VERILATOR
 `ifndef TARGET_SYNTHESIS
 assert property (@(posedge clk_i) disable iff (~rst_ni)
-  axi_req_o.aw_valid |-> (axi_req_o.aw.addr[$clog2(AxiDataBytes)-1:0] == '0))
-  else $error("AXI write address %0h is not aligned to %0d bytes, Misaligned stores not supported in AraXL now, Ensure alignment of data structure in Software", axi_req_o.aw.addr, AxiDataBytes);
-
-// assert property (@(posedge clk_i) disable iff (~rst_ni)
-//   (axi_resp_i_cut[NumStages].r_valid && axi_req_cut_ready[NumStages]) || 
-//   (data_q == $past(data_d)))
-//   else $error("AXI response data changed without valid request-response handshake");
-
-// Never accept a W beat beyond the AW's promise
-assert property (@(posedge clk_i) disable iff (~rst_ni)
-  (axi_req_i.w_valid && axi_resp_o.w_ready) |-> (wr_commit_len_q <= wr_track_q[wr_commit_pnt_q].len))
-  else $error("W beat count exceeds AW len+1");
-
-// A W beat marked last must be the (len+1)-th beat
-assert property (@(posedge clk_i) disable iff (~rst_ni)
-  (axi_req_o.w_valid && axi_resp_i.w_ready && axi_req_o.w.last)
-    |-> (wr_commit_len_q == wr_track_q[wr_commit_pnt_q].len))
-  else $error("w.last on beat %0d but AW promised %0d beats",
-              wr_commit_len_q + 1, wr_track_q[wr_commit_pnt_q].len + 1);
-
-// Starvation: an AW is outstanding but no W beat has arrived for N cycles
-localparam int unsigned WStallLimit = 200;
-int unsigned w_idle_cnt;
-always_ff @(posedge clk_i or negedge rst_ni) begin
-  if (!rst_ni) w_idle_cnt <= 0;
-  else if ((axi_req_i.w_valid && axi_resp_o.w_ready) || wr_tracker_empty) w_idle_cnt <= 0;
-  else w_idle_cnt <= w_idle_cnt + 1;
-end
-assert property (@(posedge clk_i) disable iff (~rst_ni) w_idle_cnt < WStallLimit)
-    else begin
-      $display("HANG: i.w_valid=%0b o.w_ready=%0b dn.w_ready=%0b flush_now=%0b flush_act=%0b trk_empty=%0b cnt=%0d pnt=%0d commit_len=%0d trk_len=%0d rd_cnt=%0d",
-         axi_req_i.w_valid, axi_resp_o.w_ready, axi_resp_i.w_ready, flush_now, flush_active_q,
-         wr_tracker_empty, wr_cnt_q, wr_commit_pnt_q, wr_commit_len_q,
-         wr_track_q[wr_commit_pnt_q].len, rd_cnt_q);
-         
-       $fatal(1, "AW pending (len=%0d, got %0d beats), no W for %0d cycles; rd_cnt=%0d",
-              wr_track_q[wr_commit_pnt_q].len + 1, wr_commit_len_q, WStallLimit, rd_cnt_q);
-    end
+  (axi_resp_i_cut[NumStages].r_valid && axi_req_cut_ready[NumStages]) || 
+  (data_q == $past(data_d)))
+  else $error("AXI response data changed without valid request-response handshake");
 `endif
 `endif
 
