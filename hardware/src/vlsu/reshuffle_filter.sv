@@ -26,6 +26,7 @@ module reshuffle_filter import ara_pkg::*; import rvv_pkg::*;  #(
   parameter type cluster_axi_resp_t           = logic,
   parameter type axi_req_t                    = logic,
   parameter type axi_resp_t                   = logic,
+  // localparam int unsigned DEPTH = (NrLanes*1024)/ClusterAxiDataWidth
   localparam int unsigned DEPTH = (NrLanes*64)/ClusterAxiDataWidth
   ) (
   input  logic                               clk_i,
@@ -48,7 +49,8 @@ module reshuffle_filter import ara_pkg::*; import rvv_pkg::*;  #(
   ////////////////////////////
 
   // Double reshuffle buffer: [buffer][beat][cluster]
-  logic [ClusterAxiDataWidth-1:0] rs_buffer [2][DEPTH][NrClusters];
+  //logic [ClusterAxiDataWidth-1:0] rs_buffer [2][DEPTH][NrClusters];
+  logic[ClusterAxiDataWidth-1:0] rs_buffer [2][DEPTH] [NrClusters-1:0];
 
   logic [1:0] rs_buf_full_q, rs_buf_full_d; // buffer holds data not yet read
   logic rs_wr_sel_q, rs_wr_sel_d; // buffer being written

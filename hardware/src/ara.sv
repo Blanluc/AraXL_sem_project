@@ -181,7 +181,7 @@ module ara import ara_pkg::*; import rvv_pkg::*; #(
     .clk_i                 (clk_i                    ),
     .rst_ni                (rst_ni                   ),
     // Id
-    .num_clusters_i        (num_clusters_i   ),
+    //.num_clusters_i        (num_clusters_i   ),
     // Interface with the dispatcher
     .ara_req_i             (ara_req                  ),
     .ara_req_valid_i       (ara_req_valid            ),

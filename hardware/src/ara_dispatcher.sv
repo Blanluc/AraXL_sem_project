@@ -173,6 +173,7 @@ endfunction
   logic [2:0] rs_lmul_cnt_d, rs_lmul_cnt_q;
   logic [2:0] rs_lmul_cnt_limit_d, rs_lmul_cnt_limit_q;
   logic rs_mask_request_d, rs_mask_request_q;
+  logic rs_need_vd, rs_need_vs2, rs_need_vs1;
 
   
 
@@ -192,6 +193,7 @@ endfunction
   logic reshuffle_complete_d, reshuffle_complete_q;
   // Keep track of issued reshuffle stores to avoid multiple stores for a same reshuffle
   logic reshuffle_ld_issued_d, reshuffle_ld_issued_q;
+
 
   always_ff @(posedge clk_i or negedge rst_ni) begin
     if (!rst_ni) begin
@@ -311,6 +313,9 @@ endfunction
     rs_lmul_cnt_limit_d = rs_lmul_cnt_limit_q;
     rs_mask_request_d   = rs_mask_request_q;
     rs_chunk_cnt_d      = rs_chunk_cnt_q;
+    rs_need_vd = 1'b0;
+    rs_need_vs2 = 1'b0;
+    rs_need_vs1 = 1'b0;
 
     illegal_insn = 1'b0;
     vxsat_d      = vxsat_q;
@@ -3288,9 +3293,27 @@ endfunction
         // Annotate which registers need a reshuffle -> |vs1|vs2|vd|
         // Optimization: reshuffle vs1 and vs2 only if the operation is strictly in-lane
         // Optimization: reshuffle vd only if we are not overwriting the whole vector register!
-        reshuffle_req_d = {ara_req_d.use_vs1 && (ara_req_d.eew_vs1    != eew_q[ara_req_d.vs1]) && eew_valid_q[ara_req_d.vs1] && in_lane_op,
-                           ara_req_d.use_vs2 && (ara_req_d.eew_vs2    != eew_q[ara_req_d.vs2]) && eew_valid_q[ara_req_d.vs2] && in_lane_op,
-                           ara_req_d.use_vd  && (ara_req_d.vtype.vsew != eew_q[ara_req_d.vd ]) && eew_valid_q[ara_req_d.vd ] && vl_q != (VLENB >> ara_req_d.vtype.vsew)};
+        rs_need_vs1 = ara_req_d.use_vs1 && (ara_req_d.eew_vs1    != eew_q[ara_req_d.vs1]) && eew_valid_q[ara_req_d.vs1] && in_lane_op;
+        rs_need_vs2 = ara_req_d.use_vs2 && (ara_req_d.eew_vs2    != eew_q[ara_req_d.vs2]) && eew_valid_q[ara_req_d.vs2] && in_lane_op;
+        // rs_need_vd  = ara_req_d.use_vd  && (ara_req_d.vtype.vsew != eew_q[ara_req_d.vd ]) && eew_valid_q[ara_req_d.vd ] && vl_q != (VLENB >> ara_req_d.vtype.vsew);
+        rs_need_vd  = ara_req_d.use_vd && (ara_req_d.vtype.vsew != eew_q[ara_req_d.vd]) && eew_valid_q[ara_req_d.vd]
+              && vl_q != (VLENB >> ara_req_d.vtype.vsew)
+              // old vd contents are dead: the op doesn't read vd, it is tail-agnostic,
+              // unmasked or mask-agnostic, and there are no prestart elements to keep
+              && !(!ara_req_d.use_vd_op && vtype_q.vta && (ara_req_d.vm || vtype_q.vma)
+                   && vstart_q == '0 && ara_req_d.op != VSLIDEUP);
+
+        reshuffle_req_d = {
+          // vs1: skip if vd or vs2 already reshuffles this same register to this same EEW
+          rs_need_vs1
+            && !(rs_need_vd  && ara_req_d.vs1 == ara_req_d.vd  && ara_req_d.eew_vs1 == ara_req_d.vtype.vsew)
+            && !(rs_need_vs2 && ara_req_d.vs1 == ara_req_d.vs2 && ara_req_d.eew_vs1 == ara_req_d.eew_vs2),
+          // vs2: skip if vd already reshuffles this same register to this same EEW
+          rs_need_vs2
+            && !(rs_need_vd  && ara_req_d.vs2 == ara_req_d.vd  && ara_req_d.eew_vs2 == ara_req_d.vtype.vsew),
+          rs_need_vd
+        };
+        // reshuffle_req_d='0;
         
         // Prepare the information to reshuffle the vector registers during the next cycles
         // Reshuffle in the following order: vd, v2, v1. The order is arbitrary.
@@ -3409,13 +3432,16 @@ endfunction
     ara_req_d.token = (ara_req_valid_o && ara_req_ready_i) ? ~ara_req_o.token : ara_req_o.token;
   end: p_decoder
 
-  // int unsigned rs_cyc;
-  // always_ff @(posedge clk_i) begin
-  //   if (state_q inside {RESHUFFLE_ST, RESHUFFLE_WAIT, RESHUFFLE_LD}) rs_cyc <= rs_cyc + 1;
-  //   else if (state_q == NORMAL_OPERATION && rs_cyc != 0) begin
-  //     $display("[RS] reshuffle took %0d cycles", rs_cyc);
-  //     rs_cyc <= 0;
-  //   end
-  // end
+  int unsigned rs_cyc;
+  always_ff @(posedge clk_i) begin
+    if (state_q inside {RESHUFFLE_WAIT, RESHUFFLE})begin
+       rs_cyc <= rs_cyc + 1;
+      // if (addrgen_ack_d) $display("[RS-T] %0t addrgen_ack (ack_cnt=%0d)", $time, rs_ack_cnt_q);
+    end
+    else if (state_q == NORMAL_OPERATION && rs_cyc != 0) begin
+      $display("[RS] reshuffle took %0d cycles", rs_cyc);
+      rs_cyc <= 0;
+    end
+  end
 
 endmodule : ara_dispatcher

@@ -118,6 +118,257 @@ module vlsu import ara_pkg::*; import rvv_pkg::*; #(
   `FF(idx_completed_o, idx_completed, 1'b0, clk_i, rst_ni);
   `FF(idx_completed_sync, idx_completed_sync_i, 1'b0, clk_i, rst_ni);
 
+  ///////////////////////////////
+  //  RESHUFFLE REQ SPLITTING  //
+  ///////////////////////////////
+
+  // Determines if we are in reshuffle load or store
+  logic rs_phase;
+  // Effective request to PEs
+  pe_req_t pe_req_eff;
+  // Gated ready signal from PEs to sequencer
+  logic [1:0] pe_req_ready_d;
+  // reshuffle load completion
+  logic rs_ld_complete_d, rs_ld_complete_q;
+  // Effective valid signal to PEs
+  logic pe_req_valid_eff;
+
+  // Gate response
+  pe_resp_t [1:0] pe_resp_d;
+  // Gate addrgen acks
+  logic addrgen_ack_d;
+
+  // Smallest possible granularity for reshuffle
+  localparam int unsigned ChunksPerReg = VLENB / NrLanes / 8;
+  rvv_pkg::vtype_t rs_vtype_ld;
+  vew_e  rs_sew;
+  vlen_t rs_vl;
+  vlen_t rs_vstart;
+
+  logic rs_next_is_st; // if next op is a store
+  logic rs_issued_last_q; // Issuing back to back messes with addrgen
+  logic [NrVInsn-1:0] pe_vinsn_running_eff_d, pe_vinsn_running_eff_q; // gate op tracker
+
+  // Counters
+  logic [$clog2(ChunksPerReg + 1)-1:0] rs_st_cnt_q, rs_st_cnt_d; // stores completed for this register
+  logic [$clog2(ChunksPerReg + 1)-1:0] rs_ld_cnt_q, rs_ld_cnt_d; // loads completed
+  logic [$clog2(ChunksPerReg + 1)-1:0] rs_st_issued_cnt_q, rs_st_issued_cnt_d; // stores issued for this register
+  logic [$clog2(ChunksPerReg + 1)-1:0] rs_ld_issued_cnt_q, rs_ld_issued_cnt_d; // loads issued
+  logic [$clog2(ChunksPerReg + 1):0]   rs_ack_cnt_q, rs_ack_cnt_d; // addrgen acks seen (reshuffle only)
+  logic [$clog2(ChunksPerReg + 1):0] rs_chunk; // current chunk being processed
+
+  assign rs_next_is_st = (rs_st_issued_cnt_q < ChunksPerReg) && (rs_st_issued_cnt_q <= rs_ld_issued_cnt_q + 1);
+  assign rs_phase      = !rs_next_is_st;
+  assign rs_chunk = rs_next_is_st ? rs_st_issued_cnt_q : rs_ld_issued_cnt_q;
+  assign rs_sew    = rs_phase ? rs_vtype_ld.vsew : pe_req_i.vtype.vsew;
+  assign rs_vstart = vlen_t'(rs_chunk) * ((8*NrLanes) >> rs_sew);
+  assign rs_vl     = (vlen_t'(rs_chunk) + 1) * ((8*NrLanes) >> rs_sew);
+ 
+  always_ff @(posedge clk_i or negedge rst_ni) begin: vlsu_counters
+    if (!rst_ni) begin
+      rs_st_cnt_q            <= '0;
+      rs_ld_cnt_q            <= '0;
+      rs_ack_cnt_q           <= '0;
+      rs_ld_issued_cnt_q     <= '0;
+      rs_st_issued_cnt_q     <= '0;
+      rs_ld_complete_q       <= 1'b0;
+      rs_issued_last_q       <= '0;
+      pe_vinsn_running_eff_q <= '0;
+
+    end else begin
+      rs_st_cnt_q            <= rs_st_cnt_d;
+      rs_ld_cnt_q            <= rs_ld_cnt_d;
+      rs_ack_cnt_q           <= rs_ack_cnt_d;
+      rs_ld_complete_q       <= rs_ld_complete_d;
+      rs_ld_issued_cnt_q     <= rs_ld_issued_cnt_d;
+      rs_st_issued_cnt_q     <= rs_st_issued_cnt_d;
+      pe_vinsn_running_eff_q <= pe_vinsn_running_eff_d;
+      rs_issued_last_q       <= pe_req_valid_eff && pe_req_i.is_reshuffle;
+    end
+  end
+
+  // Request gating
+  always_comb begin
+    if (pe_req_i.is_reshuffle) begin
+      if (!rs_phase) begin
+        // Store
+        pe_req_eff = '{
+                id            : pe_req_i.id,
+                op            : VSE,
+                vm            : pe_req_i.vm,
+                eew_vmask     : pe_req_i.eew_vmask,
+                vfu           : VFU_StoreUnit,
+                vs1           : pe_req_i.vs1,
+                use_vs1       : pe_req_i.use_vs1,
+                conversion_vs1: pe_req_i.conversion_vs1,
+                eew_vs1       : pe_req_i.eew_vs1,
+                vs2           : pe_req_i.vs2,
+                use_vs2       : pe_req_i.use_vs2,
+                conversion_vs2: pe_req_i.conversion_vs2,
+                eew_vs2       : pe_req_i.eew_vs2,
+                use_vd_op     : pe_req_i.use_vd_op,
+                eew_vd_op     : pe_req_i.eew_vd_op,
+                scalar_op     : pe_req_i.scalar_op,
+                use_scalar_op : pe_req_i.use_scalar_op,
+                swap_vs2_vd_op: pe_req_i.swap_vs2_vd_op,
+                stride        : pe_req_i.stride,
+                is_stride_np2 : pe_req_i.is_stride_np2,
+                vd            : pe_req_i.vd,
+                use_vd        : pe_req_i.use_vd,
+                emul          : pe_req_i.emul,
+                fp_rm         : pe_req_i.fp_rm,
+                wide_fp_imm   : pe_req_i.wide_fp_imm,
+                cvt_resize    : pe_req_i.cvt_resize,
+                scale_vl      : pe_req_i.scale_vl,
+                vl            : rs_vl,
+                vl_cluster    : (rs_vl - rs_vstart) << num_clusters_i,
+                use_eew1      : pe_req_i.use_eew1,
+                vstart        : rs_vstart,
+                vtype         : pe_req_i.vtype,
+                is_reshuffle  : pe_req_i.is_reshuffle,
+                rs_ld_last    : 1'b0,
+                hazard_vd     : pe_req_i.hazard_vd,
+                hazard_vm     : pe_req_i.hazard_vm,
+                hazard_vs1    : pe_req_i.hazard_vs1,
+                hazard_vs2    : pe_req_i.hazard_vs2,
+                default       : '0
+              };
+      end else begin
+        // Load
+        pe_req_eff = '{
+                id            : pe_req_i.id,
+                op            : VLE,
+                vm            : pe_req_i.vm,
+                eew_vmask     : pe_req_i.eew_vmask,
+                vfu           : VFU_LoadUnit,
+                vs1           : pe_req_i.vs1,
+                use_vs1       : 1'b0,
+                conversion_vs1: pe_req_i.conversion_vs1,
+                eew_vs1       : pe_req_i.eew_vs1,
+                vs2           : pe_req_i.vs2,
+                use_vs2       : pe_req_i.use_vs2,
+                conversion_vs2: pe_req_i.conversion_vs2,
+                eew_vs2       : pe_req_i.eew_vs2,
+                use_vd_op     : pe_req_i.use_vd_op,
+                eew_vd_op     : pe_req_i.eew_vd_op,
+                scalar_op     : pe_req_i.scalar_op,
+                use_scalar_op : pe_req_i.use_scalar_op,
+                swap_vs2_vd_op: pe_req_i.swap_vs2_vd_op,
+                stride        : pe_req_i.stride,
+                is_stride_np2 : pe_req_i.is_stride_np2,
+                vd            : pe_req_i.vd,
+                use_vd        : 1'b1,
+                emul          : pe_req_i.emul,
+                fp_rm         : pe_req_i.fp_rm,
+                wide_fp_imm   : pe_req_i.wide_fp_imm,
+                cvt_resize    : pe_req_i.cvt_resize,
+                scale_vl      : pe_req_i.scale_vl,
+                vl            : rs_vl,
+                vl_cluster    : (rs_vl - rs_vstart) << num_clusters_i,
+                use_eew1      : 1'b0,
+                vstart        : rs_vstart,
+                vtype         : rs_vtype_ld,
+                is_reshuffle  : pe_req_i.is_reshuffle,
+                rs_ld_last    : (rs_ld_issued_cnt_q == ChunksPerReg - 1),
+                hazard_vd     : pe_req_i.hazard_vd,
+                hazard_vm     : pe_req_i.hazard_vm,
+                hazard_vs1    : pe_req_i.hazard_vs1,
+                hazard_vs2    : pe_req_i.hazard_vs2,
+                default       : '0
+              };
+      end
+    end else begin
+      // Normal case : feedforeward
+      pe_req_eff = pe_req_i;
+    end
+  end
+
+  // Issue reshuffle ops and manage signals
+  always_comb begin
+    // Default
+    rs_st_cnt_d          = rs_st_cnt_q;
+    rs_ld_cnt_d          = rs_ld_cnt_q;
+    rs_ack_cnt_d         = rs_ack_cnt_q;
+    rs_ld_issued_cnt_d   = rs_ld_issued_cnt_q;
+    rs_st_issued_cnt_d   = rs_st_issued_cnt_q;
+
+    rs_vtype_ld      = pe_req_i.vtype;
+    rs_vtype_ld.vsew = pe_req_i.eew_vs2;
+
+    rs_complete_o  = 1'b0;
+    addrgen_ack_o  = 1'b0;
+    pe_req_ready_o = pe_req_ready_d;
+
+    if (rs_ld_complete_d) begin
+        rs_ld_cnt_d = rs_ld_cnt_q + 1;
+    end
+
+    // After last st completes, resent counters + rs complete signal
+    if (rs_ld_cnt_d == ChunksPerReg) begin
+      rs_complete_o        = 1'b1;
+      rs_st_issued_cnt_d   = '0;
+      rs_ld_issued_cnt_d   = '0;
+      rs_st_cnt_d          = '0;
+      rs_ld_cnt_d          = '0;
+    end
+
+    pe_vinsn_running_eff_d = pe_vinsn_running_eff_q;
+    pe_resp_o = pe_resp_d;
+
+    // Gate completion of rs ops but let normal through
+    if (rs_ld_complete_q) begin
+      pe_resp_o[OffsetLoad].vinsn_done = '0;
+    end
+
+    if (pe_req_i.is_reshuffle) begin
+      // Gate signals to sequencer
+      pe_req_valid_eff='0;
+      pe_vinsn_running_eff_d &= ~pe_resp_d[0].vinsn_done;
+      pe_vinsn_running_eff_d &= ~pe_resp_d[1].vinsn_done;
+      pe_vinsn_running_eff_d[pe_req_i.id] = 1'b0;
+      pe_resp_o[OffsetLoad ].vinsn_done[pe_req_i.id] = 1'b0;
+      pe_resp_o[OffsetStore].vinsn_done[pe_req_i.id] = 1'b0;
+      rs_complete_o = 1'b0;
+
+      if (store_complete_o) begin
+        rs_st_cnt_d = rs_st_cnt_q + 1;
+      end
+
+      if (addrgen_ack_d) begin
+        rs_ack_cnt_d = rs_ack_cnt_q + 1;
+      end
+
+      // Issue reshuffle loads and stores
+      if (!rs_phase) begin
+        // Store
+        if (rs_st_issued_cnt_q < ChunksPerReg && pe_req_ready_d[OffsetStore] && !rs_issued_last_q) begin
+          rs_st_issued_cnt_d = rs_st_issued_cnt_q + 1;
+          pe_req_valid_eff   = 1'b1;
+        end
+      end else begin
+        // Load
+        if (rs_ld_issued_cnt_q < ChunksPerReg && rs_ld_issued_cnt_q < rs_st_issued_cnt_q
+            && pe_req_ready_d[OffsetLoad] && !rs_issued_last_q) begin
+          rs_ld_issued_cnt_d = rs_ld_issued_cnt_q + 1;
+          pe_req_valid_eff   = 1'b1;
+        end
+      end
+
+      // When all the acks have been recieved, send ack & completion to sequencer
+      if (rs_ack_cnt_q == 2*(ChunksPerReg) && rs_st_cnt_q == ChunksPerReg) begin
+        rs_ack_cnt_d='0;
+        addrgen_ack_o = 1'b1;
+        pe_resp_o[OffsetStore].vinsn_done[pe_req_i.id] = 1'b1;
+      end
+
+    end else begin
+      // Normal op
+      addrgen_ack_o = addrgen_ack_d;
+      pe_req_valid_eff = pe_req_valid_i;
+      pe_vinsn_running_eff_d = pe_vinsn_running_i;
+    end
+  end
+
   //////////////////////////
   //  Address Generation  //
   //////////////////////////
@@ -156,10 +407,10 @@ module vlsu import ara_pkg::*; import rvv_pkg::*; #(
     // Interface with dispatcher
     .core_st_pending_i          (core_st_pending_i          ),
     // Interface with the sequencer
-    .pe_req_i                   (pe_req_i                   ),
-    .pe_req_valid_i             (pe_req_valid_i             ),
-    .pe_vinsn_running_i         (pe_vinsn_running_i         ),
-    .addrgen_ack_o              (addrgen_ack_o              ),
+    .pe_req_i                   (pe_req_eff                 ),
+    .pe_req_valid_i             (pe_req_valid_eff             ),
+    .pe_vinsn_running_i         (pe_vinsn_running_eff_d         ),
+    .addrgen_ack_o              (addrgen_ack_d              ),
     .addrgen_error_o            (addrgen_error_o            ),
     .addrgen_error_vl_o         (addrgen_error_vl_o         ),
     // Interface with the lanes
@@ -197,13 +448,13 @@ module vlsu import ara_pkg::*; import rvv_pkg::*; #(
     .axi_r_ready_o          (axi_req.r_ready           ),
     // Interface with the dispatcher
     .load_complete_o        (load_complete_o           ),
-    .rs_complete_o          (rs_complete_o        ),
+    .rs_ld_complete_o          (rs_ld_complete_d        ),
     // Interface with the main sequencer
-    .pe_req_i               (pe_req_i                  ),
-    .pe_req_valid_i         (pe_req_valid_i            ),
-    .pe_vinsn_running_i     (pe_vinsn_running_i        ),
-    .pe_req_ready_o         (pe_req_ready_o[OffsetLoad]),
-    .pe_resp_o              (pe_resp_o[OffsetLoad]     ),
+    .pe_req_i               (pe_req_eff                  ),
+    .pe_req_valid_i         (pe_req_valid_eff  ),
+    .pe_vinsn_running_i     (pe_vinsn_running_eff_d        ),
+    .pe_req_ready_o         (pe_req_ready_d[OffsetLoad]),
+    .pe_resp_o              (pe_resp_d[OffsetLoad]     ),
     // Interface with the address generator
     .axi_addrgen_req_i      (ldu_axi_addrgen_req      ),
     .axi_addrgen_req_valid_i(ldu_axi_addrgen_req_valid),
@@ -248,11 +499,11 @@ module vlsu import ara_pkg::*; import rvv_pkg::*; #(
     .store_pending_o        (store_pending_o            ),
     .store_complete_o       (store_complete_o           ),
     // Interface with the main sequencer
-    .pe_req_i               (pe_req_i                   ),
-    .pe_req_valid_i         (pe_req_valid_i             ),
-    .pe_vinsn_running_i     (pe_vinsn_running_i         ),
-    .pe_req_ready_o         (pe_req_ready_o[OffsetStore]),
-    .pe_resp_o              (pe_resp_o[OffsetStore]     ),
+    .pe_req_i               (pe_req_eff                   ),
+    .pe_req_valid_i         (pe_req_valid_eff ),
+    .pe_vinsn_running_i     (pe_vinsn_running_eff_d         ),
+    .pe_req_ready_o         (pe_req_ready_d[OffsetStore]),
+    .pe_resp_o              (pe_resp_d[OffsetStore]     ),
     // Interface with the address generator
     .axi_addrgen_req_i      (stu_axi_addrgen_req      ),
     .axi_addrgen_req_valid_i(stu_axi_addrgen_req_valid),
@@ -279,5 +530,14 @@ module vlsu import ara_pkg::*; import rvv_pkg::*; #(
 
   if (NrLanes == 0)
     $error("[vlsu] Ara needs to have at least one lane.");
+
+  `ifndef SYNTHESIS
+    int unsigned rs_total_cnt = 0;
+    always_ff @(posedge clk_i) if (rst_ni && cluster_id_i == 0 && pe_req_i.is_reshuffle && addrgen_ack_o) begin
+      rs_total_cnt <= rs_total_cnt + 1;
+      $display("[RS-TOTAL] reshuffle #%0d done @ %0t", rs_total_cnt + 1, $time);
+    end
+    final $display("[RS-TOTAL] total reshuffles: %0d", rs_total_cnt);
+  `endif
 
 endmodule : vlsu
