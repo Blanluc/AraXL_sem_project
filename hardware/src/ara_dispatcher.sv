@@ -3411,7 +3411,7 @@ endfunction
 
   // int unsigned rs_cyc;
   // always_ff @(posedge clk_i) begin
-  //   if (state_q inside {RESHUFFLE_ST, RESHUFFLE_WAIT, RESHUFFLE_LD}) rs_cyc <= rs_cyc + 1;
+  //   if (state_q inside {RESHUFFLE, RESHUFFLE_WAIT}) rs_cyc <= rs_cyc + 1;
   //   else if (state_q == NORMAL_OPERATION && rs_cyc != 0) begin
   //     $display("[RS] reshuffle took %0d cycles", rs_cyc);
   //     rs_cyc <= 0;
