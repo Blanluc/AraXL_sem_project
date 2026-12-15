@@ -576,6 +576,7 @@ module addrgen import ara_pkg::*; import rvv_pkg::*; #(
   assign cluster_metadata_o.use_eew1 = axi_addrgen_q.use_eew1;
   assign cluster_metadata_o.op = pe_req_q.op;
   assign cluster_metadata_o.vstart = pe_req_q.vstart;
+  assign cluster_metadata_o.is_reshuffle = pe_req_q.is_reshuffle;
 
   always_comb begin: axi_addrgen
     // Maintain state
@@ -872,5 +873,17 @@ module addrgen import ara_pkg::*; import rvv_pkg::*; #(
       strided_lane_id_q         <= strided_lane_id_d;
     end
   end
+
+//   `ifndef SYNTHESIS
+//   int unsigned dbg_a;
+//   always_ff @(posedge clk_i) if (rst_ni) begin
+//     dbg_a <= (addrgen_ack_o || (state_q == IDLE && pe_req_fifo_empty)) ? 0 : dbg_a + 1;
+//     if (dbg_a == 200)
+//       $display("[RSA %0t] cl=%0d st=%0d axst=%0d cst=%b ldq e=%b f=%b n=%0d stq e=%b f=%b n=%0d fifo_e=%b rs=%b",
+//                $time, cluster_id_i, state_q, axi_addrgen_state_q, core_st_pending_i,
+//                ldq_empty, ldq_full, ldq_norm_cnt_q, stq_empty, stq_full, stq_norm_cnt_q,
+//                pe_req_fifo_empty, axi_addrgen_q.is_reshuffle);
+//   end
+// `endif
 
 endmodule : addrgen

@@ -110,8 +110,10 @@ module vlsu import ara_pkg::*; import rvv_pkg::*; #(
 
   `include "common_cells/registers.svh" 
 
-  cluster_metadata_t cluster_metadata;
-  `FF(cluster_metadata_o, cluster_metadata, cluster_metadata_t'('0), clk_i, rst_ni);
+  
+
+  // cluster_metadata_t cluster_metadata;
+  // `FF(cluster_metadata_o, cluster_metadata, cluster_metadata_t'('0), clk_i, rst_ni);
 
   logic idx_completed;
   logic idx_completed_sync;
@@ -157,12 +159,29 @@ module vlsu import ara_pkg::*; import rvv_pkg::*; #(
   logic [$clog2(ChunksPerReg + 1):0]   rs_ack_cnt_q, rs_ack_cnt_d; // addrgen acks seen (reshuffle only)
   logic [$clog2(ChunksPerReg + 1):0] rs_chunk; // current chunk being processed
 
-  assign rs_next_is_st = (rs_st_issued_cnt_q < ChunksPerReg) && (rs_st_issued_cnt_q <= rs_ld_issued_cnt_q + 1);
+  assign rs_next_is_st = (rs_st_issued_cnt_q < ChunksPerReg) && (rs_st_issued_cnt_q <= rs_ld_issued_cnt_q);
   assign rs_phase      = !rs_next_is_st;
   assign rs_chunk = rs_next_is_st ? rs_st_issued_cnt_q : rs_ld_issued_cnt_q;
   assign rs_sew    = rs_phase ? rs_vtype_ld.vsew : pe_req_i.vtype.vsew;
   assign rs_vstart = vlen_t'(rs_chunk) * ((8*NrLanes) >> rs_sew);
   assign rs_vl     = (vlen_t'(rs_chunk) + 1) * ((8*NrLanes) >> rs_sew);
+
+  logic rs_active_q;
+  logic rs_last_ld_done;
+  assign rs_last_ld_done = rs_ld_complete_d && (rs_ld_cnt_q == ChunksPerReg-1);
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin
+    if (!rst_ni)                                           rs_active_q <= 1'b0;
+    else if (rs_last_ld_done)                              rs_active_q <= 1'b0;
+    else if (pe_req_valid_eff && pe_req_i.is_reshuffle)    rs_active_q <= 1'b1;
+  end
+
+  cluster_metadata_t cluster_metadata, cluster_metadata_ff;
+  always_comb begin
+    cluster_metadata_ff              = cluster_metadata;
+    cluster_metadata_ff.is_reshuffle = rs_active_q;   // overrides the addrgen's value
+  end
+  `FF(cluster_metadata_o, cluster_metadata_ff, cluster_metadata_t'('0), clk_i, rst_ni);
  
   always_ff @(posedge clk_i or negedge rst_ni) begin: vlsu_counters
     if (!rst_ni) begin
@@ -382,7 +401,7 @@ module vlsu import ara_pkg::*; import rvv_pkg::*; #(
   addrgen_axi_req_t ldu_axi_addrgen_req, stu_axi_addrgen_req;
   logic             ldu_axi_addrgen_req_valid, stu_axi_addrgen_req_valid;
 
-  addrgen #(
+    addrgen #(
     .NrLanes     (NrLanes     ),
     .AxiDataWidth(AxiDataWidth),
     .AxiAddrWidth(AxiAddrWidth),
@@ -531,13 +550,35 @@ module vlsu import ara_pkg::*; import rvv_pkg::*; #(
   if (NrLanes == 0)
     $error("[vlsu] Ara needs to have at least one lane.");
 
-  `ifndef SYNTHESIS
-    int unsigned rs_total_cnt = 0;
-    always_ff @(posedge clk_i) if (rst_ni && cluster_id_i == 0 && pe_req_i.is_reshuffle && addrgen_ack_o) begin
-      rs_total_cnt <= rs_total_cnt + 1;
-      $display("[RS-TOTAL] reshuffle #%0d done @ %0t", rs_total_cnt + 1, $time);
-    end
-    final $display("[RS-TOTAL] total reshuffles: %0d", rs_total_cnt);
-  `endif
+  // `ifndef SYNTHESIS
+  //   int unsigned rs_total_cnt = 0;
+  //   always_ff @(posedge clk_i) if (rst_ni && cluster_id_i == 0 && pe_req_i.is_reshuffle && addrgen_ack_o) begin
+  //     rs_total_cnt <= rs_total_cnt + 1;
+  //     $display("[RS-TOTAL] reshuffle #%0d done @ %0t", rs_total_cnt + 1, $time);
+  //   end
+  //   final $display("[RS-TOTAL] total reshuffles: %0d", rs_total_cnt);
+  // `endif
+
+  //   int unsigned dbg_v_idle;
+  // always_ff @(posedge clk_i) if (rst_ni && cluster_id_i == 0 && pe_req_i.is_reshuffle) begin
+  //   if (pe_req_valid_eff) $display("[RSV %0t] issue %s st=%0d ld=%0d", $time, rs_phase ? "LD" : "ST",
+  //                                  rs_st_issued_cnt_q, rs_ld_issued_cnt_q);
+  //   dbg_v_idle <= pe_req_valid_eff ? 0 : dbg_v_idle + 1;
+  //   if (dbg_v_idle == 300)
+  //     $display("[RSV %0t] STALL st_iss=%0d ld_iss=%0d st_cnt=%0d ld_cnt=%0d ack=%0d ready=%b last=%b",
+  //              $time, rs_st_issued_cnt_q, rs_ld_issued_cnt_q, rs_st_cnt_q, rs_ld_cnt_q,
+  //              rs_ack_cnt_q, pe_req_ready_d, rs_issued_last_q);
+
+//   `ifndef SYNTHESIS
+//   int unsigned dbg_v_idle;
+//   always_ff @(posedge clk_i) if (rst_ni && pe_req_i.is_reshuffle) begin
+//     dbg_v_idle <= pe_req_valid_eff ? 0 : dbg_v_idle + 1;
+//     if (dbg_v_idle == 100)
+//       $display("[RSV %0t] cl=%0d STALL st_iss=%0d ld_iss=%0d st_cnt=%0d ld_cnt=%0d ack=%0d ready=%b last=%b",
+//                $time, cluster_id_i, rs_st_issued_cnt_q, rs_ld_issued_cnt_q, rs_st_cnt_q,
+//                rs_ld_cnt_q, rs_ack_cnt_q, pe_req_ready_d, rs_issued_last_q);
+//   end
+// `endif
+  // end
 
 endmodule : vlsu

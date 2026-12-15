@@ -455,6 +455,7 @@ package ara_pkg;
     logic             use_eew1;
     ara_op_e          op;
     vlen_t            vstart;
+    logic             is_reshuffle;
   } cluster_metadata_t;
 
   /* The VRF data is stored into the lanes in a shuffled way, similar to how it was done
