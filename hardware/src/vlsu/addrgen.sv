@@ -842,10 +842,6 @@ module addrgen import ara_pkg::*; import rvv_pkg::*; #(
         end
       end
     endcase
-
-    // Tag every AXI request with its origin, so that the reshuffle filter can classify the request
-    axi_aw_o.id[0] = axi_addrgen_q.is_reshuffle;
-    axi_ar_o.id[0] = axi_addrgen_q.is_reshuffle;
   end: axi_addrgen
 
   always_ff @(posedge clk_i or negedge rst_ni) begin
