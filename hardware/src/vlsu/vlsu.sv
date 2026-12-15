@@ -110,10 +110,8 @@ module vlsu import ara_pkg::*; import rvv_pkg::*; #(
 
   `include "common_cells/registers.svh" 
 
-  
-
-  // cluster_metadata_t cluster_metadata;
-  // `FF(cluster_metadata_o, cluster_metadata, cluster_metadata_t'('0), clk_i, rst_ni);
+  cluster_metadata_t cluster_metadata;
+  `FF(cluster_metadata_o, cluster_metadata, cluster_metadata_t'('0), clk_i, rst_ni);
 
   logic idx_completed;
   logic idx_completed_sync;
@@ -165,23 +163,6 @@ module vlsu import ara_pkg::*; import rvv_pkg::*; #(
   assign rs_sew    = rs_phase ? rs_vtype_ld.vsew : pe_req_i.vtype.vsew;
   assign rs_vstart = vlen_t'(rs_chunk) * ((8*NrLanes) >> rs_sew);
   assign rs_vl     = (vlen_t'(rs_chunk) + 1) * ((8*NrLanes) >> rs_sew);
-
-  logic rs_active_q;
-  logic rs_last_ld_done;
-  assign rs_last_ld_done = rs_ld_complete_d && (rs_ld_cnt_q == ChunksPerReg-1);
-
-  always_ff @(posedge clk_i or negedge rst_ni) begin
-    if (!rst_ni)                                           rs_active_q <= 1'b0;
-    else if (rs_last_ld_done)                              rs_active_q <= 1'b0;
-    else if (pe_req_valid_eff && pe_req_i.is_reshuffle)    rs_active_q <= 1'b1;
-  end
-
-  cluster_metadata_t cluster_metadata, cluster_metadata_ff;
-  always_comb begin
-    cluster_metadata_ff              = cluster_metadata;
-    cluster_metadata_ff.is_reshuffle = rs_active_q;   // overrides the addrgen's value
-  end
-  `FF(cluster_metadata_o, cluster_metadata_ff, cluster_metadata_t'('0), clk_i, rst_ni);
  
   always_ff @(posedge clk_i or negedge rst_ni) begin: vlsu_counters
     if (!rst_ni) begin
@@ -360,14 +341,14 @@ module vlsu import ara_pkg::*; import rvv_pkg::*; #(
       // Issue reshuffle loads and stores
       if (!rs_phase) begin
         // Store
-        if (rs_st_issued_cnt_q < ChunksPerReg && pe_req_ready_d[OffsetStore] && !rs_issued_last_q) begin
+        if (rs_st_issued_cnt_q < ChunksPerReg && pe_req_ready_d[OffsetStore] && !rs_issued_last_q && rs_ld_cnt_q == rs_ld_issued_cnt_q) begin
           rs_st_issued_cnt_d = rs_st_issued_cnt_q + 1;
           pe_req_valid_eff   = 1'b1;
         end
       end else begin
         // Load
         if (rs_ld_issued_cnt_q < ChunksPerReg && rs_ld_issued_cnt_q < rs_st_issued_cnt_q
-            && pe_req_ready_d[OffsetLoad] && !rs_issued_last_q) begin
+            && pe_req_ready_d[OffsetLoad] && !rs_issued_last_q && rs_st_cnt_q == rs_st_issued_cnt_q) begin
           rs_ld_issued_cnt_d = rs_ld_issued_cnt_q + 1;
           pe_req_valid_eff   = 1'b1;
         end
@@ -397,9 +378,6 @@ module vlsu import ara_pkg::*; import rvv_pkg::*; #(
   logic             axi_addrgen_req_valid;
   logic             ldu_axi_addrgen_req_ready;
   logic             stu_axi_addrgen_req_ready;
-
-  addrgen_axi_req_t ldu_axi_addrgen_req, stu_axi_addrgen_req;
-  logic             ldu_axi_addrgen_req_valid, stu_axi_addrgen_req_valid;
 
     addrgen #(
     .NrLanes     (NrLanes     ),
@@ -438,13 +416,10 @@ module vlsu import ara_pkg::*; import rvv_pkg::*; #(
     .addrgen_operand_valid_i    (addrgen_operand_valid_i    ),
     .addrgen_operand_ready_o    (addrgen_operand_ready_o    ),
     // Interface with the load/store units
-    .ldu_axi_addrgen_req_o      (ldu_axi_addrgen_req       ),
-    .ldu_axi_addrgen_req_valid_o(ldu_axi_addrgen_req_valid ),
-    .ldu_axi_addrgen_req_ready_i(ldu_axi_addrgen_req_ready ),
-    .stu_axi_addrgen_req_o      (stu_axi_addrgen_req       ),
-    .stu_axi_addrgen_req_valid_o(stu_axi_addrgen_req_valid ),
-    .stu_axi_addrgen_req_ready_i(stu_axi_addrgen_req_ready )
-
+    .axi_addrgen_req_o          (axi_addrgen_req            ),
+    .axi_addrgen_req_valid_o    (axi_addrgen_req_valid      ),
+    .ldu_axi_addrgen_req_ready_i(ldu_axi_addrgen_req_ready  ),
+    .stu_axi_addrgen_req_ready_i(stu_axi_addrgen_req_ready  )
   );
 
   ////////////////////////
@@ -475,8 +450,8 @@ module vlsu import ara_pkg::*; import rvv_pkg::*; #(
     .pe_req_ready_o         (pe_req_ready_d[OffsetLoad]),
     .pe_resp_o              (pe_resp_d[OffsetLoad]     ),
     // Interface with the address generator
-    .axi_addrgen_req_i      (ldu_axi_addrgen_req      ),
-    .axi_addrgen_req_valid_i(ldu_axi_addrgen_req_valid),
+    .axi_addrgen_req_i      (axi_addrgen_req      ),
+    .axi_addrgen_req_valid_i(axi_addrgen_req_valid),
     .axi_addrgen_req_ready_o(ldu_axi_addrgen_req_ready ),
     // Interface with the Mask unit
     .mask_i                 (mask_i                    ),
@@ -524,8 +499,8 @@ module vlsu import ara_pkg::*; import rvv_pkg::*; #(
     .pe_req_ready_o         (pe_req_ready_d[OffsetStore]),
     .pe_resp_o              (pe_resp_d[OffsetStore]     ),
     // Interface with the address generator
-    .axi_addrgen_req_i      (stu_axi_addrgen_req      ),
-    .axi_addrgen_req_valid_i(stu_axi_addrgen_req_valid),
+    .axi_addrgen_req_i      (axi_addrgen_req      ),
+    .axi_addrgen_req_valid_i(axi_addrgen_req_valid),
     .axi_addrgen_req_ready_o(stu_axi_addrgen_req_ready  ),
     // Interface with the Mask unit
     .mask_i                 (mask_i                     ),
@@ -550,35 +525,5 @@ module vlsu import ara_pkg::*; import rvv_pkg::*; #(
   if (NrLanes == 0)
     $error("[vlsu] Ara needs to have at least one lane.");
 
-  // `ifndef SYNTHESIS
-  //   int unsigned rs_total_cnt = 0;
-  //   always_ff @(posedge clk_i) if (rst_ni && cluster_id_i == 0 && pe_req_i.is_reshuffle && addrgen_ack_o) begin
-  //     rs_total_cnt <= rs_total_cnt + 1;
-  //     $display("[RS-TOTAL] reshuffle #%0d done @ %0t", rs_total_cnt + 1, $time);
-  //   end
-  //   final $display("[RS-TOTAL] total reshuffles: %0d", rs_total_cnt);
-  // `endif
-
-  //   int unsigned dbg_v_idle;
-  // always_ff @(posedge clk_i) if (rst_ni && cluster_id_i == 0 && pe_req_i.is_reshuffle) begin
-  //   if (pe_req_valid_eff) $display("[RSV %0t] issue %s st=%0d ld=%0d", $time, rs_phase ? "LD" : "ST",
-  //                                  rs_st_issued_cnt_q, rs_ld_issued_cnt_q);
-  //   dbg_v_idle <= pe_req_valid_eff ? 0 : dbg_v_idle + 1;
-  //   if (dbg_v_idle == 300)
-  //     $display("[RSV %0t] STALL st_iss=%0d ld_iss=%0d st_cnt=%0d ld_cnt=%0d ack=%0d ready=%b last=%b",
-  //              $time, rs_st_issued_cnt_q, rs_ld_issued_cnt_q, rs_st_cnt_q, rs_ld_cnt_q,
-  //              rs_ack_cnt_q, pe_req_ready_d, rs_issued_last_q);
-
-//   `ifndef SYNTHESIS
-//   int unsigned dbg_v_idle;
-//   always_ff @(posedge clk_i) if (rst_ni && pe_req_i.is_reshuffle) begin
-//     dbg_v_idle <= pe_req_valid_eff ? 0 : dbg_v_idle + 1;
-//     if (dbg_v_idle == 100)
-//       $display("[RSV %0t] cl=%0d STALL st_iss=%0d ld_iss=%0d st_cnt=%0d ld_cnt=%0d ack=%0d ready=%b last=%b",
-//                $time, cluster_id_i, rs_st_issued_cnt_q, rs_ld_issued_cnt_q, rs_st_cnt_q,
-//                rs_ld_cnt_q, rs_ack_cnt_q, pe_req_ready_d, rs_issued_last_q);
-//   end
-// `endif
-  // end
 
 endmodule : vlsu
