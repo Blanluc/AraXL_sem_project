@@ -52,10 +52,12 @@ module reshuffle_filter import ara_pkg::*; import rvv_pkg::*;  #(
   logic rs_active_i;
   assign rs_active_i = cluster_metadata_i.is_reshuffle;
 
-  // Single reshuffle buffer: [beat][cluster]
-  logic [ClusterAxiDataWidth-1:0] rs_buffer [DEPTH] [NrClusters-1:0];
+ // Double reshuffle buffer: [buf][beat][cluster]
+  logic [ClusterAxiDataWidth-1:0] rs_buffer [2][DEPTH][NrClusters-1:0];
 
-  logic rs_buf_full_q, rs_buf_full_d;          // buffer holds data not yet read
+  logic [1:0] rs_buf_full_q, rs_buf_full_d;    // per buffer: holds data not yet read
+  logic       rs_wr_sel_q,   rs_wr_sel_d;      // buffer the W beats go into
+  logic       rs_rd_sel_q,   rs_rd_sel_d;      // buffer the R beats come fro
 
   // Write engine: AW accepted, W not complete
   logic [1:0] rs_st_pending_q, rs_st_pending_d;
@@ -95,6 +97,8 @@ module reshuffle_filter import ara_pkg::*; import rvv_pkg::*;  #(
   always_ff @(posedge clk_i or negedge rst_ni) begin
     if (!rst_ni) begin
       rs_buf_full_q   <= '0;
+      rs_wr_sel_q     <= 1'b0;
+      rs_rd_sel_q     <= 1'b0;
       rs_st_pending_q <= '0;
       rs_ar_cnt_q     <= '0;
       rs_w_count_q    <= '0;
@@ -113,6 +117,8 @@ module reshuffle_filter import ara_pkg::*; import rvv_pkg::*;  #(
       end
     end else begin
       rs_buf_full_q   <= rs_buf_full_d;
+      rs_wr_sel_q     <= rs_wr_sel_d;
+      rs_rd_sel_q     <= rs_rd_sel_d;
       rs_st_pending_q <= rs_st_pending_d;
       rs_ar_cnt_q     <= rs_ar_cnt_d;
       rs_w_count_q    <= rs_w_count_d;
@@ -132,7 +138,7 @@ module reshuffle_filter import ara_pkg::*; import rvv_pkg::*;  #(
   always_ff @(posedge clk_i) begin
     if (rs_w_fire) begin
       for (int j = 0; j < NrClusters; j++) begin
-        rs_buffer[rs_w_count_q][j] <= axi_req_i[j].w.data;
+        rs_buffer[rs_wr_sel_q][rs_w_count_q][j] <= axi_req_i[j].w.data;
       end
     end
   end
@@ -152,6 +158,8 @@ module reshuffle_filter import ara_pkg::*; import rvv_pkg::*;  #(
     rs_ar_cnt_d     = rs_ar_cnt_q;
     rs_w_count_d    = rs_w_count_q;
     rs_r_count_d    = rs_r_count_q;
+    rs_wr_sel_d     = rs_wr_sel_q;
+    rs_rd_sel_d     = rs_rd_sel_q;
 
     aw_id_fifo_d    = aw_id_fifo_q;
     aw_wr_ptr_d     = aw_wr_ptr_q;
@@ -183,8 +191,8 @@ module reshuffle_filter import ara_pkg::*; import rvv_pkg::*;  #(
     rs_ar_accept = (&ar_rs) && (rs_ar_cnt_q    != 2'd2);
 
     // W only fires after its AW was accepted, and only into an empty buffer
-    rs_w_fire  = rs_w_active && w_all_valid && !rs_buf_full_q && !b_pending_q;
-    rs_r_valid = rs_r_active && rs_buf_full_q;
+    rs_w_fire  = rs_w_active && w_all_valid && !rs_buf_full_q[rs_wr_sel_q] && !b_pending_q;
+    rs_r_valid = rs_r_active && rs_buf_full_q[rs_rd_sel_q];
 
     /////////////////////////////
     //  Reshuffle window       //
@@ -206,7 +214,7 @@ module reshuffle_filter import ara_pkg::*; import rvv_pkg::*;  #(
         // otherwise the GLSU's responses pass through untouched
         if (rs_r_active) begin
           axi_resp_d[j].r_valid = rs_r_valid;
-          axi_resp_d[j].r.data  = rs_buffer[rs_r_count_q][j];
+          axi_resp_d[j].r.data  = rs_buffer[rs_rd_sel_q][rs_r_count_q][j];
           axi_resp_d[j].r.id    = ar_id_fifo_q[ar_rd_ptr_q][j];
           axi_resp_d[j].r.resp  = 2'b00;
           axi_resp_d[j].r.user  = '0;
@@ -248,7 +256,8 @@ module reshuffle_filter import ara_pkg::*; import rvv_pkg::*;  #(
     if (rs_w_fire) begin
       if (rs_w_count_q == DEPTH-1) begin
         rs_w_count_d    = '0;
-        rs_buf_full_d   = 1'b1;
+        rs_buf_full_d[rs_wr_sel_q] = 1'b1;
+        rs_wr_sel_d     = ~rs_wr_sel_q;
         rs_st_pending_d = rs_st_pending_d - 2'd1;
         b_id_d          = aw_id_fifo_q[aw_rd_ptr_q];
         aw_rd_ptr_d     = ~aw_rd_ptr_q;
@@ -262,7 +271,8 @@ module reshuffle_filter import ara_pkg::*; import rvv_pkg::*;  #(
     if (rs_r_valid && r_all_ready) begin
       if (rs_r_count_q == DEPTH-1) begin
         rs_r_count_d  = '0;
-        rs_buf_full_d = 1'b0;
+        rs_buf_full_d[rs_rd_sel_q] = 1'b0;
+        rs_rd_sel_d   = ~rs_rd_sel_q;
         rs_ar_cnt_d   = rs_ar_cnt_d - 2'd1;
         ar_rd_ptr_d   = ~ar_rd_ptr_q;
       end else begin

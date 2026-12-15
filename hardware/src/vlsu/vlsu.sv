@@ -159,7 +159,7 @@ module vlsu import ara_pkg::*; import rvv_pkg::*; #(
   logic [$clog2(ChunksPerReg + 1):0]   rs_ack_cnt_q, rs_ack_cnt_d; // addrgen acks seen (reshuffle only)
   logic [$clog2(ChunksPerReg + 1):0] rs_chunk; // current chunk being processed
 
-  assign rs_next_is_st = (rs_st_issued_cnt_q < ChunksPerReg) && (rs_st_issued_cnt_q <= rs_ld_issued_cnt_q);
+  assign rs_next_is_st = (rs_st_issued_cnt_q < ChunksPerReg) && (rs_st_issued_cnt_q <= rs_ld_issued_cnt_q + 1);
   assign rs_phase      = !rs_next_is_st;
   assign rs_chunk = rs_next_is_st ? rs_st_issued_cnt_q : rs_ld_issued_cnt_q;
   assign rs_sew    = rs_phase ? rs_vtype_ld.vsew : pe_req_i.vtype.vsew;
