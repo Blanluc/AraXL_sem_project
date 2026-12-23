@@ -676,6 +676,14 @@ assign axi_req_o.w_valid  = flush_now || (axi_req_i.w_valid && !wr_tracker_empty
 // `endif
 // `endif
 
+`ifndef SYNTHESIS
+  always @(posedge clk_i)
+    if (rst_ni && axi_req_i.ar_valid && axi_resp_o.ar_ready)
+      $display("[ALIGN %0t] AR addr=%h len=%0d op=%s vl=%0d vstart=%0d vl_q=%0d rs=%b",
+        $time, axi_req_i.ar.addr, axi_req_i.ar.len, cluster_metadata_i.op.name(),
+        cluster_metadata_i.vl, cluster_metadata_i.vstart, vl_q, cluster_metadata_i.is_reshuffle);
+`endif
+
 endmodule
 
 module shift #(

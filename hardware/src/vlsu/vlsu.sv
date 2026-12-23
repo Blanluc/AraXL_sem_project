@@ -581,4 +581,16 @@ module vlsu import ara_pkg::*; import rvv_pkg::*; #(
 // `endif
   // end
 
+  `ifndef SYNTHESIS
+  int unsigned dbg_v;
+  always @(posedge clk_i) begin
+    if (!rst_ni || !pe_req_i.is_reshuffle || pe_req_valid_eff) dbg_v <= 0;
+    else dbg_v <= dbg_v + 1;
+    if (dbg_v == 5000)
+      $display("[VLSU %0t] cl=%0d STUCK vs1=v%0d issued st=%0d ld=%0d done st=%0d ld=%0d ack=%0d ready=%b operands=%b",
+        $time, cluster_id_i, pe_req_i.vs1, rs_st_issued_cnt_q, rs_ld_issued_cnt_q,
+        rs_st_cnt_q, rs_ld_cnt_q, rs_ack_cnt_q, pe_req_ready_d, stu_operand_valid_i);
+  end
+`endif
+
 endmodule : vlsu

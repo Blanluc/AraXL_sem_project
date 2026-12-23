@@ -79,6 +79,14 @@ module reshuffle_filter import ara_pkg::*; import rvv_pkg::*;  #(
   cluster_axi_resp_t [NrClusters-1:0] axi_resp_d; // response to ARA
   cluster_axi_req_t  [NrClusters-1:0] axi_req_d;  // request to GLSU
 
+  // Nothing of a reshuffle reaches the GLSU, but a normal load may still be split
+  // there. Keep showing it the metadata of the last normal instruction.
+  cluster_metadata_t metadata_hold_q;
+  always_ff @(posedge clk_i or negedge rst_ni) begin
+    if (!rst_ni)            metadata_hold_q <= '0;
+    else if (!rs_active_i)  metadata_hold_q <= cluster_metadata_i;
+  end
+
   logic [NrClusters-1:0] aw_rs, ar_rs;
   logic w_all_valid, r_all_ready, b_all_ready;
   logic rs_w_active, rs_r_active;
@@ -87,6 +95,7 @@ module reshuffle_filter import ara_pkg::*; import rvv_pkg::*;  #(
   assign axi_resp_o         = axi_resp_d;
   assign axi_req_o          = axi_req_d;
   assign cluster_metadata_o = cluster_metadata_d;
+  
 
   ////////////////////
   //  Sequential    //
@@ -145,7 +154,8 @@ module reshuffle_filter import ara_pkg::*; import rvv_pkg::*;  #(
     // Default: transparent
     axi_resp_d         = axi_resp_i;
     axi_req_d          = axi_req_i;
-    cluster_metadata_d = cluster_metadata_i;
+    //cluster_metadata_d = cluster_metadata_i;
+    cluster_metadata_d = rs_active_i ? metadata_hold_q : cluster_metadata_i;
 
     rs_buf_full_d   = rs_buf_full_q;
     rs_st_pending_d = rs_st_pending_q;
@@ -303,5 +313,40 @@ module reshuffle_filter import ara_pkg::*; import rvv_pkg::*;  #(
 //                aw_rs, ar_rs, w_all_valid, r_all_ready, b_all_ready);
 //   end
 // `endif
+
+// `ifndef SYNTHESIS
+//   int unsigned dbg_act, dbg_wblk, dbg_rwait;
+//   logic rs_active_qq;
+//   always_ff @(posedge clk_i) begin
+//     rs_active_qq <= rs_active_i;
+//     if (rst_ni) begin
+//       if (rs_active_qq && !rs_active_i)
+//         $display("[RSF %0t] active=%0d W-blocked-by-full=%0d R-waiting-for-data=%0d",
+//                  $time, dbg_act, dbg_wblk, dbg_rwait);
+//       if (!rs_active_qq && rs_active_i) begin   // new reshuffle: reset counters
+//         dbg_act <= 1; dbg_wblk <= 0; dbg_rwait <= 0;
+//       end else if (rs_active_i) begin
+//         dbg_act <= dbg_act + 1;
+//         if (rs_w_active && w_all_valid && rs_buf_full_q) dbg_wblk  <= dbg_wblk + 1;
+//         if (rs_r_active && !rs_buf_full_q)               dbg_rwait <= dbg_rwait + 1;
+//       end
+//     end
+//   end
+// `endif
+
+`ifndef SYNTHESIS
+  int unsigned dbg_f;
+  always @(posedge clk_i) begin
+    if (!rst_ni || !rs_active_i || rs_aw_accept || rs_ar_accept || rs_w_fire || (rs_r_valid && r_all_ready))
+      dbg_f <= 0;
+    else dbg_f <= dbg_f + 1;
+    // A reshuffle read has DEPTH beats. Any other length is a normal load
+    if (rst_ni && rs_ar_accept && axi_req_i[0].ar.len != DEPTH-1)
+      $display("[FILTER %0t] TOOK A NORMAL LOAD, len=%0d", $time, axi_req_i[0].ar.len);
+    if (dbg_f == 5000)
+      $display("[FILTER %0t] STUCK st_pend=%0d ar_cnt=%0d full=%b b_pend=%b aw=%b ar=%b w_all=%b r_rdy=%b",
+        $time, rs_st_pending_q, rs_ar_cnt_q, rs_buf_full_q, b_pending_q, aw_rs, ar_rs, w_all_valid, r_all_ready);
+  end
+`endif
 
 endmodule

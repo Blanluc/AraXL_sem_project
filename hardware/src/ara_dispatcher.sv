@@ -193,6 +193,8 @@ endfunction
   // Keep track of issued reshuffle stores to avoid multiple stores for a same reshuffle
   logic reshuffle_ld_issued_d, reshuffle_ld_issued_q;
 
+  logic reshuffle_stall; // instruction cancelled in this cycle, it will be decoded again
+
   always_ff @(posedge clk_i or negedge rst_ni) begin
     if (!rst_ni) begin
       state_q               <= NORMAL_OPERATION;
@@ -306,6 +308,8 @@ endfunction
     eew_old_buffer_d      = eew_old_buffer_q;
     eew_new_buffer_d      = eew_new_buffer_q;
     vs_buffer_d           = vs_buffer_q;
+
+    reshuffle_stall = 1'b0;
 
     rs_lmul_cnt_d       = rs_lmul_cnt_q;
     rs_lmul_cnt_limit_d = rs_lmul_cnt_limit_q;
@@ -3290,7 +3294,7 @@ endfunction
         // Optimization: reshuffle vd only if we are not overwriting the whole vector register!
         reshuffle_req_d = {ara_req_d.use_vs1 && (ara_req_d.eew_vs1    != eew_q[ara_req_d.vs1]) && eew_valid_q[ara_req_d.vs1] && in_lane_op,
                            ara_req_d.use_vs2 && (ara_req_d.eew_vs2    != eew_q[ara_req_d.vs2]) && eew_valid_q[ara_req_d.vs2] && in_lane_op,
-                           ara_req_d.use_vd  && (ara_req_d.vtype.vsew != eew_q[ara_req_d.vd ]) && eew_valid_q[ara_req_d.vd ] && vl_q != (VLENB >> ara_req_d.vtype.vsew)};
+                           ara_req_d.use_vd  && (ara_req_d.vtype.vsew != eew_q[ara_req_d.vd ]) && eew_valid_q[ara_req_d.vd ] && vl_cluster_q != ((VLENB >> ara_req_d.vtype.vsew) << num_clusters_i)};
         
         // Prepare the information to reshuffle the vector registers during the next cycles
         // Reshuffle in the following order: vd, v2, v1. The order is arbitrary.
@@ -3318,6 +3322,8 @@ endfunction
       if (|reshuffle_req_d && !reshuffle_pending_q) begin
         // Instruction is of one of the RVV types
         automatic rvv_instruction_t insn = rvv_instruction_t'(acc_req_i.insn.instr);
+
+        reshuffle_stall = 1'b1;
 
         // Stall the interface, and inject a reshuffling instruction
         acc_resp_o.req_ready  = 1'b0;
@@ -3347,7 +3353,7 @@ endfunction
 
     // Update the EEW
     if (state_q != RESHUFFLE && state_q != RESHUFFLE_WAIT) begin
-      if (ara_req_d.use_vd && ara_req_ready_i) begin
+      if (!reshuffle_stall && ara_req_d.use_vd && ara_req_ready_i) begin
         unique case (ara_req_d.emul)
           LMUL_1: begin
             for (int i = 0; i < 1; i++) begin
@@ -3386,7 +3392,7 @@ endfunction
     // Any valid non-config instruction is a NOP if vl == 0, with some exceptions,
     // e.g. whole vector memory operations / whole vector register move
     if (is_decoding && (vl_q == '0 || null_vslideup) && !is_config &&
-      !ignore_zero_vl_check && !acc_resp_o.error) begin
+      !ignore_zero_vl_check && !acc_resp_o.error && !reshuffle_stall) begin
       // If we are acknowledging a memory operation, we must tell Ariane that the memory
       // operation was resolved (to decrement its pending load/store counter)
       // This can collide with the same signal from the vector load/store unit, so we must
@@ -3417,5 +3423,18 @@ endfunction
   //     rs_cyc <= 0;
   //   end
   // end
+
+  `ifndef SYNTHESIS
+  int unsigned dbg_d;
+  always @(posedge clk_i) begin
+    if (!rst_ni || !(state_q inside {RESHUFFLE, RESHUFFLE_WAIT})) dbg_d <= 0;
+    else dbg_d <= dbg_d + 1;
+    if (dbg_d == 5000)
+      $display("[DISP %0t] cl=%0d STUCK %s reg=v%0d lmul_cnt=%0d req_valid=%b req_ready=%b idle=%b st_pend=%b",
+        $time, cluster_id_i, state_q.name(), vs_buffer_q, rs_lmul_cnt_q, ara_req_valid_o, ara_req_ready_i, ara_idle_i, store_pending_i);
+  end
+`endif
+
+
 
 endmodule : ara_dispatcher

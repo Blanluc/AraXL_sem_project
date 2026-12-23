@@ -882,4 +882,16 @@ module addrgen import ara_pkg::*; import rvv_pkg::*; #(
 //   end
 // `endif
 
+`ifndef SYNTHESIS
+  int unsigned dbg_a;
+  always @(posedge clk_i) begin
+    if (!rst_ni || axi_addrgen_queue_push || (axi_addrgen_state_q == AXI_ADDRGEN_IDLE)) dbg_a <= 0;
+    else dbg_a <= dbg_a + 1;
+    if (dbg_a == 5000)
+      $display("[ADDRGEN %0t] cl=%0d STUCK %s rs=%b load=%b ldq_norm=%0d stq_norm=%0d ldq_e=%b stq_e=%b ar_rdy=%b aw_rdy=%b core_st=%b",
+        $time, cluster_id_i, axi_addrgen_state_q.name(), axi_addrgen_q.is_reshuffle, axi_addrgen_q.is_load,
+        ldq_norm_cnt_q, stq_norm_cnt_q, ldq_empty, stq_empty, axi_ar_ready_i, axi_aw_ready_i, core_st_pending_i);
+  end
+`endif
+
 endmodule : addrgen
