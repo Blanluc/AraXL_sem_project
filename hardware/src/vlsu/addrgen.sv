@@ -45,9 +45,11 @@ module addrgen import ara_pkg::*; import rvv_pkg::*; #(
     output logic                           addrgen_ack_o,
     output vlen_t                          addrgen_exception_vstart_o,
     // Interface with the load/store units
-    output addrgen_axi_req_t               axi_addrgen_req_o,
-    output logic                           axi_addrgen_req_valid_o,
+    output addrgen_axi_req_t               ldu_axi_addrgen_req_o,
+    output logic                           ldu_axi_addrgen_req_valid_o,
     input  logic                           ldu_axi_addrgen_req_ready_i,
+    output addrgen_axi_req_t               stu_axi_addrgen_req_o,
+    output logic                           stu_axi_addrgen_req_valid_o,
     input  logic                           stu_axi_addrgen_req_ready_i,
     // Interface with the lanes (for scatter/gather operations)
     input  elen_t            [NrLanes-1:0] addrgen_operand_i,
@@ -81,6 +83,7 @@ module addrgen import ara_pkg::*; import rvv_pkg::*; #(
     logic is_burst; // Unit-strided instructions can be converted into AXI INCR bursts
     logic use_eew1;
     vlen_cluster_t vl_cluster;
+    logic is_reshuffle;
   } addrgen_req_t;
   addrgen_req_t addrgen_req;
   logic         addrgen_req_valid;
@@ -96,26 +99,83 @@ module addrgen import ara_pkg::*; import rvv_pkg::*; #(
   // Address queue for the vector load/store units
   addrgen_axi_req_t axi_addrgen_queue;
   logic             axi_addrgen_queue_push;
-  logic             axi_addrgen_queue_full;
-  logic             axi_addrgen_queue_empty;
+  logic             axi_addrgen_queue_is_rs;  // the request being pushed is a rs
+
+  // To allow double buffering, we need to split the management of vldu and vstu,
+  // because we ordering between ld and st isnt needed for rs.
+  // We still need it for notmal ops, so we have the other queue
+  // see AXI_ADDRGEN_REQUESTING
+  typedef struct packed {
+    logic             is_rs;
+    addrgen_axi_req_t req;
+  } axi_q_entry_t;
+
+  axi_q_entry_t ldq_out, stq_out;
+  logic ldq_push, stq_push, ldq_pop, stq_pop;
+  logic ldq_full, stq_full, ldq_empty, stq_empty;
+
+  assign ldq_push = axi_addrgen_queue_push &&  axi_addrgen_queue.is_load;
+  assign stq_push = axi_addrgen_queue_push && !axi_addrgen_queue.is_load;
+  assign ldq_pop  = ldu_axi_addrgen_req_ready_i && !ldq_empty;
+  assign stq_pop  = stu_axi_addrgen_req_ready_i && !stq_empty;
 
   fifo_v3 #(
     .DEPTH(VaddrgenInsnQueueDepth),
-    .dtype(addrgen_axi_req_t     )
-  ) i_addrgen_req_queue (
-    .clk_i     (clk_i                                                    ),
-    .rst_ni    (rst_ni                                                   ),
-    .flush_i   (1'b0                                                     ),
-    .testmode_i(1'b0                                                     ),
-    .data_i    (axi_addrgen_queue                                        ),
-    .push_i    (axi_addrgen_queue_push                                   ),
-    .full_o    (axi_addrgen_queue_full                                   ),
-    .data_o    (axi_addrgen_req_o                                        ),
-    .pop_i     (ldu_axi_addrgen_req_ready_i | stu_axi_addrgen_req_ready_i),
-    .empty_o   (axi_addrgen_queue_empty                                  ),
-    .usage_o   (/* Unused */                                             )
+    .dtype(axi_q_entry_t         )
+  ) i_addrgen_ldq (
+    .clk_i     (clk_i                                          ),
+    .rst_ni    (rst_ni                                         ),
+    .flush_i   (1'b0                                           ),
+    .testmode_i(1'b0                                           ),
+    .data_i    ({axi_addrgen_queue_is_rs, axi_addrgen_queue}   ),
+    .push_i    (ldq_push                                       ),
+    .full_o    (ldq_full                                       ),
+    .data_o    (ldq_out                                        ),
+    .pop_i     (ldq_pop                                        ),
+    .empty_o   (ldq_empty                                      ),
+    .usage_o   (/* Unused */                                   )
   );
-  assign axi_addrgen_req_valid_o = !axi_addrgen_queue_empty;
+
+  fifo_v3 #(
+    .DEPTH(VaddrgenInsnQueueDepth),
+    .dtype(axi_q_entry_t         )
+  ) i_addrgen_stq (
+    .clk_i     (clk_i                                          ),
+    .rst_ni    (rst_ni                                         ),
+    .flush_i   (1'b0                                           ),
+    .testmode_i(1'b0                                           ),
+    .data_i    ({axi_addrgen_queue_is_rs, axi_addrgen_queue}   ),
+    .push_i    (stq_push                                       ),
+    .full_o    (stq_full                                       ),
+    .data_o    (stq_out                                        ),
+    .pop_i     (stq_pop                                        ),
+    .empty_o   (stq_empty                                      ),
+    .usage_o   (/* Unused */                                   )
+  );
+
+  assign ldu_axi_addrgen_req_o       = ldq_out.req;
+  assign ldu_axi_addrgen_req_valid_o = !ldq_empty;
+  assign stu_axi_addrgen_req_o       = stq_out.req;
+  assign stu_axi_addrgen_req_valid_o = !stq_empty;
+
+  // Number of normal requests sitting in each queue
+  logic [$clog2(VaddrgenInsnQueueDepth+1)-1:0] ldq_norm_cnt_q, stq_norm_cnt_q;
+  always_ff @(posedge clk_i or negedge rst_ni) begin
+    if (!rst_ni) begin
+      ldq_norm_cnt_q <= '0;
+      stq_norm_cnt_q <= '0;
+    end else begin
+      if (ldq_push && !axi_addrgen_queue_is_rs && !(ldq_pop && !ldq_out.is_rs))
+        ldq_norm_cnt_q <= ldq_norm_cnt_q + 1;
+      else if (!(ldq_push && !axi_addrgen_queue_is_rs) && ldq_pop && !ldq_out.is_rs)
+        ldq_norm_cnt_q <= ldq_norm_cnt_q - 1;
+      if (stq_push && !axi_addrgen_queue_is_rs && !(stq_pop && !stq_out.is_rs))
+        stq_norm_cnt_q <= stq_norm_cnt_q + 1;
+      else if (!(stq_push && !axi_addrgen_queue_is_rs) && stq_pop && !stq_out.is_rs)
+        stq_norm_cnt_q <= stq_norm_cnt_q - 1;
+    end
+  end
+
 
   //////////////////////////
   //  Indexed Memory Ops  //
@@ -161,6 +221,33 @@ module addrgen import ara_pkg::*; import rvv_pkg::*; #(
   // Running vector instructions
   logic [NrVInsn-1:0] vinsn_running_d, vinsn_running_q;
 
+  // 8 entry fifo needed for reshuffle
+  // when rs, we don't wait for the ack anymore
+  // so we need to buffer the requests
+  pe_req_t pe_req_fifo_out;
+  logic    pe_req_fifo_push, pe_req_fifo_pop, pe_req_fifo_full, pe_req_fifo_empty;
+
+  assign pe_req_fifo_push = pe_req_valid_i && (is_load(pe_req_i.op) || is_store(pe_req_i.op)) &&
+                            !vinsn_running_q[pe_req_i.id] && !pe_req_fifo_full;
+
+  fifo_v3 #(
+    .FALL_THROUGH(1'b1                                   ),
+    .DEPTH       (VlduInsnQueueDepth + VstuInsnQueueDepth),
+    .dtype       (pe_req_t                               )
+  ) i_pe_req_fifo (
+    .clk_i     (clk_i             ),
+    .rst_ni    (rst_ni            ),
+    .flush_i   (1'b0              ),
+    .testmode_i(1'b0              ),
+    .data_i    (pe_req_i          ),
+    .push_i    (pe_req_fifo_push  ),
+    .full_o    (pe_req_fifo_full  ),
+    .data_o    (pe_req_fifo_out   ),
+    .pop_i     (pe_req_fifo_pop   ),
+    .empty_o   (pe_req_fifo_empty ),
+    .usage_o   (/* Unused */      )
+  );
+
   // The Address Generator can be in one of the following three states.
   // IDLE: Waiting for a vector load/store instruction.
   // ADDRGEN: Generates a series of AXI requests from a vector instruction.
@@ -186,6 +273,10 @@ module addrgen import ara_pkg::*; import rvv_pkg::*; #(
 
     // Running vector instructions
     vinsn_running_d = vinsn_running_q & pe_vinsn_running_i;
+
+    // A request that enters the queue is marked as running in this unit
+    pe_req_fifo_pop = 1'b0;
+    if (pe_req_fifo_push) vinsn_running_d[pe_req_i.id] = 1'b1;
 
     // No request, by default
     addrgen_req       = '0;
@@ -223,21 +314,19 @@ module addrgen import ara_pkg::*; import rvv_pkg::*; #(
 
     case (state_q)
       IDLE: begin
-        // Received a new request
-        if (pe_req_valid_i &&
-            (is_load(pe_req_i.op) || is_store(pe_req_i.op)) && !vinsn_running_q[pe_req_i.id]) begin
-          // Mark the instruction as running in this unit
-          vinsn_running_d[pe_req_i.id] = 1'b1;
+        // A request is waiting in the queue
+        if (!pe_req_fifo_empty) begin
+          pe_req_fifo_pop = 1'b1;
 
           // Store the PE request
-          pe_req_d = pe_req_i;
+          pe_req_d = pe_req_fifo_out;
 
-          case (pe_req_i.op)
+          case (pe_req_fifo_out.op)
             VLXE, VSXE: begin
               state_d = ADDRGEN_IDX_OP;
 
               // Load element pointers
-              case (pe_req_i.eew_vs2)
+              case (pe_req_fifo_out.eew_vs2)
                 EW8:  last_elm_subw_d = 7;
                 EW16: last_elm_subw_d = 3;
                 EW32: last_elm_subw_d = 1;
@@ -247,7 +336,7 @@ module addrgen import ara_pkg::*; import rvv_pkg::*; #(
               endcase
 
               // Load element counter
-              idx_op_cnt_d = pe_req_i.vl;
+              idx_op_cnt_d = pe_req_fifo_out.vl;
             end
             default: state_d = ADDRGEN;
           endcase
@@ -270,7 +359,8 @@ module addrgen import ara_pkg::*; import rvv_pkg::*; #(
             // Unit-strided loads/stores trigger incremental AXI bursts.
             is_burst: (pe_req_q.op inside {VLE, VSE}),
             use_eew1 : pe_req_q.use_eew1,
-            vl_cluster : pe_req_q.vl_cluster
+            vl_cluster : pe_req_q.vl_cluster,
+            is_reshuffle : pe_req_q.is_reshuffle
           };
           addrgen_req_valid = 1'b1;
 
@@ -300,7 +390,8 @@ module addrgen import ara_pkg::*; import rvv_pkg::*; #(
           // Unit-strided loads/stores trigger incremental AXI bursts.
           is_burst: 1'b0,
           use_eew1 : pe_req_q.use_eew1,
-          vl_cluster : pe_req_q.vl_cluster
+          vl_cluster : pe_req_q.vl_cluster,
+          is_reshuffle : pe_req_q.is_reshuffle
         };
         addrgen_req_valid = 1'b1;
 
@@ -433,38 +524,8 @@ module addrgen import ara_pkg::*; import rvv_pkg::*; #(
     end
   end
 
-  /////////////////////////////////////
-  //  Support for misaligned stores  //
-  /////////////////////////////////////
-
   // AXI Request Generation signals, declared here for convenience
   addrgen_req_t axi_addrgen_d, axi_addrgen_q;
-
-  // Narrower AXI Data Byte-Width used for misaligned stores
-  logic [$clog2(AxiDataWidth/8)-1:0]            narrow_axi_data_bwidth;
-  // Helper signal to calculate the narrow_axi_data_bwidth
-  // It carries information about the misalignment of the start address w.r.t. the AxiDataWidth
-  logic [$clog2(AxiDataWidth/8)-1:0]            axi_addr_misalignment;
-  // Number of trailing 0s of axi_addr_misalignment
-  logic [idx_width($clog2(AxiDataWidth/8))-1:0] zeroes_cnt;
-
-  // Get the misalignment information for this vector memory instruction
-  assign axi_addr_misalignment = axi_addrgen_d.addr[$clog2(AxiDataWidth/8)-1:0];
-
-  // Calculate the maximum number of Bytes we can send in a store-misaligned beat.
-  // This number must be a power of 2 not to get misaligned wrt the pack of data that the
-  // store unit receives from the lanes
-  lzc #(
-    .WIDTH($clog2(AxiDataWidth/8)),
-    .MODE (1'b0                  )
-  ) i_lzc (
-    .in_i   (axi_addr_misalignment),
-    .cnt_o  (zeroes_cnt           ),
-    .empty_o(/* Unconnected */    )
-  );
-
-  // Effective AXI data width for misaligned stores
-  assign narrow_axi_data_bwidth = (AxiDataWidth/8) >> ($clog2(AxiDataWidth/8) - zeroes_cnt);
 
   //////////////////////////////
   //  AXI Request Generation  //
@@ -474,16 +535,8 @@ module addrgen import ara_pkg::*; import rvv_pkg::*; #(
     AXI_ADDRGEN_IDLE, AXI_ADDRGEN_WAITING, AXI_ADDRGEN_REQUESTING
   } axi_addrgen_state_d, axi_addrgen_state_q;
 
-  axi_addr_t aligned_start_addr_d, aligned_start_addr_q;
-  axi_addr_t aligned_next_start_addr_d, aligned_next_start_addr_q;
-  axi_addr_t aligned_end_addr_d, aligned_end_addr_q;
-
-  // MSb of the next-next page (page selector for page 2 positions after the current one)
-  logic [($bits(aligned_start_addr_d) - 12)-1:0] next_2page_msb_d, next_2page_msb_q;
-
   logic [$clog2(AxiDataWidth/8):0]            eff_axi_dw_d, eff_axi_dw_q;
   logic [idx_width($clog2(AxiDataWidth/8)):0] eff_axi_dw_log_d, eff_axi_dw_log_q;
-
 
   // Assign cluster metadata
   assign cluster_metadata_o.vew = axi_addrgen_q.vew;
@@ -500,12 +553,6 @@ module addrgen import ara_pkg::*; import rvv_pkg::*; #(
     // Maintain state
     axi_addrgen_state_d = axi_addrgen_state_q;
     axi_addrgen_d       = axi_addrgen_q;
-
-    aligned_start_addr_d      = aligned_start_addr_q;
-    aligned_next_start_addr_d = aligned_next_start_addr_q;
-    aligned_end_addr_d        = aligned_end_addr_q;
-
-    next_2page_msb_d = next_2page_msb_q;
 
     eff_axi_dw_d     = eff_axi_dw_q;
     eff_axi_dw_log_d = eff_axi_dw_log_q;
@@ -527,6 +574,7 @@ module addrgen import ara_pkg::*; import rvv_pkg::*; #(
     // No addrgen command to the load/store units
     axi_addrgen_queue      = '0;
     axi_addrgen_queue_push = 1'b0;
+    axi_addrgen_queue_is_rs = axi_addrgen_q.is_reshuffle;
 
     // No AXI request
     axi_ar_o       = '0;
@@ -554,16 +602,14 @@ module addrgen import ara_pkg::*; import rvv_pkg::*; #(
         automatic logic axi_ax_ready = (axi_addrgen_q.is_load && axi_ar_ready_i) || (!
           axi_addrgen_q.is_load && axi_aw_ready_i);
 
-        // Pre-calculate the next_2page_msb. This should not require much energy if the addr
-        // has zeroes in the upper positions.
-        next_2page_msb_d = aligned_next_start_addr_q[AxiAddrWidth-1:12] + 1;
-
         // Before starting a transaction on a different channel, wait the formers to complete
         // Otherwise, the ordering of the responses is not guaranteed, and with the current
         // implementation we can incur in deadlocks
-        if (axi_addrgen_queue_empty || (axi_addrgen_req_o.is_load && axi_addrgen_q.is_load) ||
-            (~axi_addrgen_req_o.is_load && ~axi_addrgen_q.is_load)) begin
-          if (!axi_addrgen_queue_full && axi_ax_ready) begin
+        // Reshuffle requests are ordered by rs filter, so they are queued next to each other
+        // as long as no normal reqest is in the queues.
+        if ((axi_addrgen_q.is_reshuffle && ldq_norm_cnt_q == '0 && stq_norm_cnt_q == '0) ||
+            (!axi_addrgen_q.is_reshuffle && (axi_addrgen_q.is_load ? stq_empty : ldq_empty))) begin
+          if (!(axi_addrgen_q.is_load ? ldq_full : stq_full) && axi_ax_ready) begin
             if (axi_addrgen_q.is_burst) begin
 
               /////////////////////////
@@ -760,23 +806,15 @@ module addrgen import ara_pkg::*; import rvv_pkg::*; #(
     if (!rst_ni) begin
       axi_addrgen_state_q       <= AXI_ADDRGEN_IDLE;
       axi_addrgen_q             <= '0;
-      aligned_start_addr_q      <= '0;
-      aligned_next_start_addr_q <= '0;
-      aligned_end_addr_q        <= '0;
       eff_axi_dw_q              <= '0;
       eff_axi_dw_log_q          <= '0;
-      next_2page_msb_q          <= '0;
       strided_addr_q            <= '0;
       strided_lane_id_q         <= '0;
     end else begin
       axi_addrgen_state_q       <= axi_addrgen_state_d;
       axi_addrgen_q             <= axi_addrgen_d;
-      aligned_start_addr_q      <= aligned_start_addr_d;
-      aligned_next_start_addr_q <= aligned_next_start_addr_d;
-      aligned_end_addr_q        <= aligned_end_addr_d;
       eff_axi_dw_q              <= eff_axi_dw_d;
       eff_axi_dw_log_q          <= eff_axi_dw_log_d;
-      next_2page_msb_q          <= next_2page_msb_d;
       strided_addr_q            <= strided_addr_d;
       strided_lane_id_q         <= strided_lane_id_d;
     end
