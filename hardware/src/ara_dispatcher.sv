@@ -3418,25 +3418,35 @@ ara_req_d.use_vd && (ara_req_d.vtype.vsew != eew_q[ara_req_d.vd]) && eew_valid_q
     ara_req_d.token = (ara_req_valid_o && ara_req_ready_i) ? ~ara_req_o.token : ara_req_o.token;
   end: p_decoder
 
-  // int unsigned rs_cyc;
-  // always_ff @(posedge clk_i) begin
-  //   if (state_q inside {RESHUFFLE, RESHUFFLE_WAIT}) rs_cyc <= rs_cyc + 1;
-  //   else if (state_q == NORMAL_OPERATION && rs_cyc != 0) begin
-  //     $display("[RS] reshuffle took %0d cycles", rs_cyc);
-  //     rs_cyc <= 0;
-  //   end
-  // end
-
   `ifndef SYNTHESIS
-  int unsigned dbg_d;
-  always @(posedge clk_i) begin
-    if (!rst_ni || !(state_q inside {RESHUFFLE, RESHUFFLE_WAIT})) dbg_d <= 0;
-    else dbg_d <= dbg_d + 1;
-    if (dbg_d == 5000)
-      $display("[DISP %0t] cl=%0d STUCK %s reg=v%0d lmul_cnt=%0d req_valid=%b req_ready=%b idle=%b st_pend=%b",
-        $time, cluster_id_i, state_q.name(), vs_buffer_q, rs_lmul_cnt_q, ara_req_valid_o, ara_req_ready_i, ara_idle_i, store_pending_i);
+  int unsigned rs_cyc, rs_regs, rs_lmul;
+  logic [4:0]  rs_last;
+  always_ff @(posedge clk_i) begin
+    if (!(state_q inside {NORMAL_OPERATION, WAIT_IDLE, SLDU_SEQUENCER})) begin
+      rs_cyc  <= rs_cyc + 1;
+      rs_lmul <= rs_lmul_cnt_limit_q + 1;
+      rs_last <= vs_buffer_q;
+      if (rs_cyc == 0 || vs_buffer_q != rs_last) rs_regs <= rs_regs + 1;
+    end else if (rs_cyc != 0) begin
+      if (cluster_id_i == 0)
+        $display("[RS] t=%0t lmul=%0d regs=%0d ew%0d->ew%0d cycles=%0d", $time, rs_lmul, rs_regs,
+                 8 << eew_old_buffer_q, 8 << eew_new_buffer_q, rs_cyc);
+      rs_cyc  <= 0;
+      rs_regs <= 0;
+    end
   end
-`endif
+  `endif
+
+//   `ifndef SYNTHESIS
+//   int unsigned dbg_d;
+//   always @(posedge clk_i) begin
+//     if (!rst_ni || !(state_q inside {RESHUFFLE, RESHUFFLE_WAIT})) dbg_d <= 0;
+//     else dbg_d <= dbg_d + 1;
+//     if (dbg_d == 5000)
+//       $display("[DISP %0t] cl=%0d STUCK %s reg=v%0d lmul_cnt=%0d req_valid=%b req_ready=%b idle=%b st_pend=%b",
+//         $time, cluster_id_i, state_q.name(), vs_buffer_q, rs_lmul_cnt_q, ara_req_valid_o, ara_req_ready_i, ara_idle_i, store_pending_i);
+//   end
+// `endif
 
 
 

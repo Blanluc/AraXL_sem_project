@@ -8,7 +8,8 @@
 #define __DATASET_H__
 
 #define SIZE 1024
-#define L_SIZE 1024
+//#define L_SIZE 1024
+#define L_SIZE 4096
 
 static volatile uint64_t Au64[SIZE] __attribute__((aligned(128)));
 static volatile uint32_t Au32[SIZE] __attribute__((aligned(128)));

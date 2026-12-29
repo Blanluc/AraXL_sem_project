@@ -54,6 +54,15 @@ module reshuffle_filter import ara_pkg::*; import rvv_pkg::*;  #(
 
   // Single reshuffle buffer: [beat][cluster]
   logic [ClusterAxiDataWidth-1:0] rs_buffer [DEPTH] [NrClusters-1:0];
+    `ifndef SYNTHESIS
+  // Copy of the buffer for the VCD, which does not contain unpacked arrays
+  logic [DEPTH-1:0][NrClusters-1:0][ClusterAxiDataWidth-1:0] rs_buffer_dbg;
+  for (genvar d = 0; d < DEPTH; d++) begin : gen_dbg_beat
+    for (genvar c = 0; c < NrClusters; c++) begin : gen_dbg_cluster
+      assign rs_buffer_dbg[d][c] = rs_buffer[d][c];
+    end
+  end
+  `endif
 
   logic rs_buf_full_q, rs_buf_full_d;          // buffer holds data not yet read
 

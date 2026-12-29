@@ -435,6 +435,36 @@ void TEST_RESHUFFLE_12(void) {
   LVCMP_U32(60, v3, EXP);
 }
 
+// Tail undisturbed: only two elements of v3 are written, the rest must keep its data
+// void TEST_RESHUFFLE_13(void) {
+
+//   static uint64_t A[256]   __attribute__((aligned(128)));
+//   static uint64_t B[256]   __attribute__((aligned(128)));
+//   static uint64_t OLD[256] __attribute__((aligned(128)));
+//   static uint64_t EXP[256] __attribute__((aligned(128)));
+
+//   for (int i = 0; i < 256; i++) {
+//     A[i]   = i;
+//     B[i]   = 3*i + 1;
+//     OLD[i] = 0x0807060504030201 + i;
+//     EXP[i] = (i < 2) ? A[i] + B[i] : OLD[i];
+//   }
+//   asm volatile("fence" ::: "memory");
+
+//   VSET(256, e64, m1);
+//   asm volatile("vle64.v v1, (%0)" ::"r"(&A[0]));
+//   asm volatile("vle64.v v2, (%0)" ::"r"(&B[0]));
+
+//   VSET(2048, e8, m1);
+//   asm volatile("vle8.v v3, (%0)" ::"r"(&OLD[0]));
+
+//   asm volatile("vsetvli t0, %0, e64, m1, tu, mu" ::"r"(2) : "t0");
+//   asm volatile("vadd.vv v3, v1, v2");
+
+//   VSET(256, e64, m1);
+//   LVCMP_U64(61, v3, EXP);
+// }
+
 
 int main(void) {
   INIT_CHECK();
@@ -452,6 +482,7 @@ int main(void) {
   TEST_RESHUFFLE_10();
   TEST_RESHUFFLE_11();
   TEST_RESHUFFLE_12();
+  //TEST_RESHUFFLE_13();
 
   EXIT_CHECK();
 }
