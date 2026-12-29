@@ -346,9 +346,11 @@ module vldu import ara_pkg::*; import rvv_pkg::*; #(
           vinsn_queue_d.issue_pnt += 1;
 
         // Prepare for the next vector instruction
-        if (vinsn_queue_d.issue_cnt != 0)
-          issue_cnt_d = vinsn_queue_q.vinsn[vinsn_queue_d.issue_pnt].vl << int'(vinsn_queue_q.vinsn[
-              vinsn_queue_d.issue_pnt].vtype.vsew);
+        if (vinsn_queue_d.issue_cnt != 0) begin
+          issue_cnt_d  = (vinsn_queue_q.vinsn[vinsn_queue_d.issue_pnt].vl -
+                vinsn_queue_q.vinsn[vinsn_queue_d.issue_pnt].vstart)
+               << int'(vinsn_queue_q.vinsn[vinsn_queue_d.issue_pnt].vtype.vsew);
+        end
       end
     end else if (axi_r_valid_i && !vinsn_issue_valid) begin
       // Just ignore packets if vl=0 for this cluster
@@ -420,9 +422,11 @@ module vldu import ara_pkg::*; import rvv_pkg::*; #(
         vinsn_queue_d.commit_pnt += 1;
 
       // Update the commit counter for the next instruction
-      if (vinsn_queue_d.commit_cnt != '0)
-        commit_cnt_d = vinsn_queue_q.vinsn[vinsn_queue_d.commit_pnt].vl << int'(vinsn_queue_q.vinsn[
-            vinsn_queue_d.commit_pnt].vtype.vsew);
+      if (vinsn_queue_d.commit_cnt != '0) begin
+          commit_cnt_d = (vinsn_queue_q.vinsn[vinsn_queue_d.commit_pnt].vl -
+              vinsn_queue_q.vinsn[vinsn_queue_d.commit_pnt].vstart)
+              << int'(vinsn_queue_q.vinsn[vinsn_queue_d.commit_pnt].vtype.vsew);
+      end
     end
 
     //////////////////////////////
@@ -435,10 +439,12 @@ module vldu import ara_pkg::*; import rvv_pkg::*; #(
       vinsn_running_d[pe_req_i.id]                  = 1'b1;
 
       // Initialize counters
-      if (vinsn_queue_d.issue_cnt == '0)
-        issue_cnt_d = pe_req_i.vl << int'(pe_req_i.vtype.vsew);
-      if (vinsn_queue_d.commit_cnt == '0)
-        commit_cnt_d = pe_req_i.vl << int'(pe_req_i.vtype.vsew);
+      if (vinsn_queue_d.issue_cnt == '0) begin
+        issue_cnt_d  = (pe_req_i.vl - pe_req_i.vstart) << int'(pe_req_i.vtype.vsew);
+      end
+      if (vinsn_queue_d.commit_cnt == '0) begin
+        commit_cnt_d = (pe_req_i.vl - pe_req_i.vstart) << int'(pe_req_i.vtype.vsew);
+      end
 
       // Bump pointers and counters of the vector instruction queue
       vinsn_queue_d.accept_pnt += 1;

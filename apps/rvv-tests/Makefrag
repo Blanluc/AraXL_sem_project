@@ -157,6 +157,7 @@ ara_tests_all = vaadd \
             vsuxseg \
             vs1r \
             vse1 \
+            vse_misaligned \
             vss \
             vsuxei \
             vsetivli\
@@ -245,4 +246,5 @@ ara_tests = vadd \
                vse8 \
                vse16 \
                vse32 \
-               vse64
+               vse64 \
+               vse_misaligned
