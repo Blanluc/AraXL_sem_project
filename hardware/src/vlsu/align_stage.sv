@@ -565,7 +565,7 @@ always_comb begin
 
     wr_cnt_d += 1;
     wr_pnt_d = (wr_pnt_q == NumTrackers-1) ? 0 : wr_pnt_q + 1;
-    if (wr_vl_d >= aw_metadata_i.vl || aw_metadata_i.op inside {VSXE, VSSE}) begin
+    if (wr_vl_d >= aw_vl_eff || aw_metadata_i.op inside {VSXE, VSSE}) begin 
       wr_vl_d = 0;
       b_pnt_d = (b_pnt_q == NumTrackers-1) ? 0 : b_pnt_q + 1;
     end
@@ -606,6 +606,10 @@ always_comb begin
         axi_req_o.w.last = 1'b1;
       end
     end
+
+  end
+
+  if (axi_req_i.w_valid && !wr_tracker_empty && !flush_now) begin
     
     // Set the strobe and data according to the address
     if (wr_track_q[wr_commit_pnt_q].op inside {VSXE, VSSE}) begin
@@ -614,7 +618,7 @@ always_comb begin
       axi_req_o.w.strb = '0;
       axi_req_o.w.data = '0;
       // Set the strb at the correct byte position depending on the address and the element width
-      unique case (aw_metadata_i.vew)
+      unique case (wr_track_q[wr_commit_pnt_q].vew)
         EW8:  begin 
           axi_req_o.w.strb[start_byte_pos +: 1]    = axi_req_i.w.strb[0 +: 1];
           axi_req_o.w.data[start_byte_pos*8 +: 8]  = axi_req_i.w.data[0 +: 8];
@@ -641,7 +645,11 @@ always_comb begin
     axi_req_o.w.strb = shifted_strb;
   end else if (wr_track_q[wr_commit_pnt_q].op == VSE) begin
     axi_req_o.w.strb = axi_req_i.w.strb & trim_mask;
+    for (int b = 0; b < AxiDataBytes; b++)
+      axi_req_o.w.data[8*b +: 8] = axi_req_i.w.data[8*b +: 8] & {8{trim_mask[b]}};
   end
+
+  // Inject flush
 
   // Inject flush
   if (flush_now) begin

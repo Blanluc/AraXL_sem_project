@@ -409,7 +409,11 @@ module vldu import ara_pkg::*; import rvv_pkg::*; #(
       pe_resp.vinsn_done[vinsn_commit.id] = 1'b1;
 
       // Signal complete load
-      load_complete_o = 1'b1;
+      //load_complete_o = 1'b1;
+      // Signal complete load
+      if (!vinsn_queue_q.vinsn[vinsn_queue_d.commit_pnt].is_reshuffle) begin
+        load_complete_o = 1'b1;
+      end
       if (vinsn_queue_q.vinsn[vinsn_queue_d.commit_pnt].is_reshuffle) begin
         rs_load_complete_o = 1'b1;
       end
@@ -543,5 +547,17 @@ module vldu import ara_pkg::*; import rvv_pkg::*; #(
 `endif
 `endif
 `endif
+
+  // // synthesis translate_off
+  // always @(posedge clk_i) begin
+  //   for (int l = 0; l < NrLanes; l++)
+  //     // VRF word 16 = start of v1, word 32 = start of v2
+  //     if (ldu_result_req_o[l] && ldu_result_gnt_i[l] &&
+  //         (ldu_result_addr_o[l] == 16 || ldu_result_addr_o[l] == 32))
+  //       $display("[LDU] %0t lane %0d addr %0d id %0d data %h be %h", $time, l,
+  //                ldu_result_addr_o[l], ldu_result_id_o[l],
+  //                ldu_result_wdata_o[l], ldu_result_be_o[l]);
+  // end
+  // // synthesis translate_on
 
 endmodule : vldu

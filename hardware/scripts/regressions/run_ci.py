@@ -58,7 +58,7 @@ def execute(command, cwd, log, timeout=None):
 
 def record_command(path, command, cwd):
     with path.open("a") as output:
-        output.write(f"cd {shlex.quote(str(cwd))}\n{shlex.join(command)}\n")
+        output.write(f"cd {shlex.quote(str(cwd))}\n{' '.join(map(shlex.quote, command))}\n")
 
 
 def build(args, directory, clusters, log):
@@ -283,7 +283,7 @@ def main():
                 if temporary and not keep:
                     shutil.rmtree(directory)
     if failed:
-        print("FAILED CI CHECKS: " + " ".join(failed), flush=True)
+        print("FAILED CI CHECKS: " + ' '.join(failed), flush=True)
         return 1
     print("ALL CI CHECKS PASSED", flush=True)
     return 0

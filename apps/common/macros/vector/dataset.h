@@ -8,7 +8,8 @@
 #define __DATASET_H__
 
 #define SIZE 1024
-#define L_SIZE 1024
+//#define L_SIZE 1024
+#define L_SIZE 4096
 
 // Match the wide AXI beat size when it exceeds the test buffers' usual alignment.
 #if defined(NR_LANES) && defined(NR_CLUSTERS) && 4 * NR_LANES * NR_CLUSTERS > 128

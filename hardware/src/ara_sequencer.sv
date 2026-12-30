@@ -482,7 +482,9 @@ module ara_sequencer import ara_pkg::*; import rvv_pkg::*; import cf_math_pkg::i
         end
 
         // Wait for the scalar result
-        if (!ara_req_i.use_vd && pe_scalar_resp_valid_i) begin
+        // Loads and stores finish only on addrgen_ack_i
+        if (!ara_req_i.use_vd && !is_load(pe_req_o.op) && !is_store(pe_req_o.op) &&
+            pe_scalar_resp_valid_i) begin
           // Acknowledge the request
           state_d                = IDLE;
           ara_req_ready_o        = 1'b1;

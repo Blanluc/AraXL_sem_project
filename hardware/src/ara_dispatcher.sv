@@ -200,8 +200,7 @@ endfunction
   typedef enum logic [3:0] {
     NORMAL_OPERATION,
     WAIT_IDLE,
-    RESHUFFLE_ST,
-    RESHUFFLE_LD,
+    RESHUFFLE,
     RESHUFFLE_WAIT,
     SLDU_SEQUENCER
   } state_e;
@@ -218,16 +217,21 @@ endfunction
   // Helpers to handle reshuffling with LMUL > 1
   logic [2:0] rs_lmul_cnt_d, rs_lmul_cnt_q;
   logic [2:0] rs_lmul_cnt_limit_d, rs_lmul_cnt_limit_q;
-  logic rs_mask_request_d, rs_mask_request_q;
+  // The register being processed already has the target layout
+  logic rs_skip;
+  // Old contents of the destination register are still needed
+  logic vd_old_needed;
+  // Layout tag written to the destination register
+  vew_e vd_eew;
   // Save vreg to be reshuffled before reshuffling
   logic [4:0] vs_buffer_d, vs_buffer_q;
   // Keep track of the registers to be reshuffled |vs1|vs2|vd|
   logic [2:0] reshuffle_req_d, reshuffle_req_q;
   // Keep track of reshuffles on the fly and completion
   logic reshuffle_pending_d, reshuffle_pending_q;
-  logic reshuffle_complete_d, reshuffle_complete_q;
   // Keep track of issued reshuffle stores to avoid multiple stores for a same reshuffle
   logic reshuffle_ld_issued_d, reshuffle_ld_issued_q;
+  logic reshuffle_stall; // instruction cancelled in this cycle, it will be decoded again
 
   // Easily handle the riscv incoming instruction
   riscv::instruction_t instr;
@@ -244,9 +248,7 @@ endfunction
       reshuffle_req_q       <= '0;
       rs_lmul_cnt_q         <= '0;
       rs_lmul_cnt_limit_q   <= '0;
-      rs_mask_request_q     <= 1'b0;
       reshuffle_pending_q   <= '0;
-      reshuffle_complete_q  <= '0;
       reshuffle_ld_issued_q <= '0;
     end else begin
       state_q               <= state_d;
@@ -258,9 +260,7 @@ endfunction
       reshuffle_req_q       <= reshuffle_req_d;
       rs_lmul_cnt_q         <= rs_lmul_cnt_d;
       rs_lmul_cnt_limit_q   <= rs_lmul_cnt_limit_d;
-      rs_mask_request_q     <= rs_mask_request_d;
       reshuffle_pending_q   <= reshuffle_pending_d;
-      reshuffle_complete_q  <= reshuffle_complete_d;
       reshuffle_ld_issued_q <= reshuffle_ld_issued_d;
     end
   end
@@ -337,16 +337,18 @@ endfunction
     lmul_vs2              = vtype_q.vlmul;
     lmul_vs1              = vtype_q.vlmul;
     reshuffle_pending_d   = reshuffle_pending_q;
-    reshuffle_complete_d  = reshuffle_complete_q;
     reshuffle_ld_issued_d = reshuffle_ld_issued_q;
     reshuffle_req_d       = reshuffle_req_q;
+    reshuffle_stall = 1'b0;
     eew_old_buffer_d      = eew_old_buffer_q;
     eew_new_buffer_d      = eew_new_buffer_q;
     vs_buffer_d           = vs_buffer_q;
 
     rs_lmul_cnt_d       = rs_lmul_cnt_q;
     rs_lmul_cnt_limit_d = rs_lmul_cnt_limit_q;
-    rs_mask_request_d   = rs_mask_request_q;
+
+    vd_old_needed = 1'b0;
+    vd_eew        = EW8;
 
     illegal_insn = 1'b0;
     illegal_insn_load  = 1'b0;
@@ -411,6 +413,8 @@ endfunction
     for (int lane = 0; lane < NrLanes; lane++) alu_vxrm_o[lane] = vxrm_q;
     // Rounding mode is shared between all lanes
     for (int lane = 0; lane < NrLanes; lane++) acc_resp_o.fflags |= fflags_ex_i[lane];
+    rs_skip = eew_old_buffer_q == eew_new_buffer_q;
+
     // Special states
     case (state_q)
       // Is Ara idle?
@@ -418,11 +422,11 @@ endfunction
         if (ara_idle_i) state_d = NORMAL_OPERATION;
       end
 
-      ///////////////////////
-      //  RESHUFFLE STORE  //
-      ///////////////////////
+      /////////////////
+      //  RESHUFFLE  //
+      /////////////////
 
-      RESHUFFLE_ST: begin
+      RESHUFFLE: begin
         automatic rvv_instruction_t insn = rvv_instruction_t'(instr.instr);
 
         // The instruction is a store
@@ -450,6 +454,9 @@ endfunction
         ara_req_d.use_eew1     = eew_old_buffer_q == EW8_MASK;
         ara_req_d.vl_cluster   = ara_req_d.use_eew1 ? vlen_cluster_t'(VLEN) << num_clusters_i : vlen_cluster_t'(ara_req_d.vl) << num_clusters_i;
         ara_req_d.scale_vl     = 1'b1;
+        ara_req_d.vd           = vs_buffer_q;
+        ara_req_d.use_vd       = 1'b0;
+        ara_req_d.eew_vs2      = eew_new_buffer_q;
 
         reshuffle_pending_d    = 1;
 
@@ -458,43 +465,11 @@ endfunction
           ara_req_valid_d = 1'b0;
         end
 
-      end
-
-      //////////////////////
-      //  RESHUFFLE LOAD  //
-      //////////////////////
-
-      RESHUFFLE_LD: begin
-        automatic rvv_instruction_t insn = rvv_instruction_t'(instr.instr);
-
-        // The instruction is a load
-        is_vload               = 1'b1;
-        ignore_zero_vl_check   = 1'b1;
-
-        // Wait before acknowledging this instruction
-        acc_resp_o.req_ready   = 1'b0;
-        ara_req_d.scale_vl     = 1'b1;
-        ara_req_d.is_reshuffle = 1'b1;
-        ara_req_d.vstart       = '0;
-        ara_req_d.use_vd       = 1'b1;
-        ara_req_d.vd           = vs_buffer_q;
-        ara_req_d.vm           = 1;
-        ara_req_d.scalar_op    = 64'h8FFF_0000;
-        ara_req_valid_d        = ~reshuffle_ld_issued_q;
-        // The target tag selects mask distribution while the memory datapath still uses bytes.
-        ara_req_d.vtype.vsew   = data_eew(eew_new_buffer_q);
-        ara_req_d.op           = VLE;
-        ara_req_d.vl           = VLENB >> ara_req_d.vtype.vsew;
-        ara_req_d.use_eew1     = eew_new_buffer_q == EW8_MASK;
-        ara_req_d.vl_cluster   = ara_req_d.use_eew1 ? vlen_cluster_t'(VLEN) << num_clusters_i : vlen_cluster_t'(ara_req_d.vl) << num_clusters_i;
-
-        reshuffle_pending_d    = 1;
-
-        if (ara_resp_valid_i) begin
-            state_d               = RESHUFFLE_WAIT;
-            reshuffle_ld_issued_d = 1'b0;  // Reset flag for next reshuffle
-        end else if (ara_req_ready_i) begin
-            reshuffle_ld_issued_d = 1'b1;  // Mark issued once backend accepts
+        // Nothing to convert (register of an LMUL group with the target layout)
+        if (rs_skip) begin
+          state_d             = RESHUFFLE_WAIT;
+          ara_req_valid_d     = 1'b0;
+          reshuffle_pending_d = reshuffle_pending_q;
         end
 
       end
@@ -505,38 +480,9 @@ endfunction
 
       RESHUFFLE_WAIT: begin
 
-        // If LMUL>1, skip reshuffle for vectors that don't need it
-        if (rs_mask_request_q) begin
-          rs_mask_request_d = 1'b0;
-
-          unique casez (reshuffle_req_d)
-                  3'b??1: begin
-                    vs_buffer_d      = vs_buffer_q + 1;
-                    eew_old_buffer_d = eew_q[vs_buffer_d];
-                    eew_new_buffer_d = ara_req_d.vtype.vsew;
-                  end
-                  3'b?10: begin
-                    vs_buffer_d      = vs_buffer_q + 1;
-                    eew_old_buffer_d = eew_q[vs_buffer_d];
-                    eew_new_buffer_d = ara_req_d.eew_vs2;
-                  end
-                  3'b100: begin
-                    vs_buffer_d      = vs_buffer_q + 1;
-                    eew_old_buffer_d = eew_q[vs_buffer_d];
-                    eew_new_buffer_d = ara_req_d.eew_vs1;
-                  end
-                  default:;
-                endcase
-
-          rs_lmul_cnt_d   = rs_lmul_cnt_q + 1;
-          state_d         = RESHUFFLE_ST;
-          ara_req_valid_d = 1'b0;
-        end
-
         // If we come from store, go to load state
         // update rs request only if all the vectors have been reshuffled (when LMUL>1)
-        if (store_complete_q && reshuffle_pending_q) begin
-
+        if (rs_skip || (rs_load_complete_i && reshuffle_pending_q)) begin
           if (rs_lmul_cnt_q == rs_lmul_cnt_limit_q) begin
             unique casez (reshuffle_req_q)
               3'b??1: reshuffle_req_d = {reshuffle_req_q[2:1], 1'b0};
@@ -546,17 +492,11 @@ endfunction
             endcase
           end
 
-          state_d =RESHUFFLE_LD;
-        end
-
-        // If we come from load, finish reshuffle, respond to acc
-        // Ack only when all reshuffles are done
-        if (reshuffle_complete_q) begin
-          // Publish the new width and layout together only after the reload finishes.
+          // Ack only when all reshuffles are done
+          // update new width and layout together only after the reload finishes.
           eew_d[vs_buffer_q] = eew_new_buffer_q;
           unique case (reshuffle_req_d)
             3'b000 : begin
-              reshuffle_complete_d  = 1'b0;
               rs_lmul_cnt_d         = 1'b0;
               rs_lmul_cnt_limit_d   = 1'b0;
               state_d               = NORMAL_OPERATION;
@@ -571,7 +511,7 @@ endfunction
               // Reshuffle in the following order: vd, v2, v1. The order is arbitrary.
               if (rs_lmul_cnt_q == rs_lmul_cnt_limit_q) begin
                 rs_lmul_cnt_d = '0;
-                unique casez (reshuffle_req_q)
+                unique casez (reshuffle_req_d)
                   3'b??1: begin
                     // Use the completed layout if another operand names the same register.
                     eew_old_buffer_d = eew_d[insn.vmem_type.rd];
@@ -594,21 +534,19 @@ endfunction
                 // if LMUL>1, reshuffle other vectors in group
                 vs_buffer_d   = vs_buffer_q + 1; // move on to next reg holding vector
                 rs_lmul_cnt_d = rs_lmul_cnt_q + 1;
+                eew_old_buffer_d = eew_q[vs_buffer_d];
               end
               ara_req_valid_d      = 1'b0;
-              reshuffle_complete_d = 1'b0;
-              state_d              = RESHUFFLE_ST;
+              state_d              = RESHUFFLE;
               ara_req_valid_d      = 1'b0;            
             end
           endcase
-        end
-
-      
+        end      
       end
     endcase
 
     // Finish a layout conversion before decoding the waiting instruction again.
-    if (state_d == NORMAL_OPERATION && !(state_q inside {RESHUFFLE_LD, RESHUFFLE_ST, RESHUFFLE_WAIT})) begin
+    if (state_d == NORMAL_OPERATION && state_q != RESHUFFLE && state_q != RESHUFFLE_WAIT) begin
 
       ara_req_d.is_reshuffle = 1'b0;
 
@@ -3514,25 +3452,39 @@ endfunction
         acc_resp_o.exception.tval  = xlen_t'(instr);
       end
 
+      // Keep packed layout tag in rs metadata
+      vd_eew = ((ara_req_d.op inside {[VMFEQ:VMSGTU], [VMSGT:VMSBC], [VMANDNOT:VMXNOR]}) ||
+                ara_req_d.use_eew1) ? EW8_MASK : ara_req_d.vtype.vsew;
+
+      // Tail-agnostic-aware policy: dest only converted if old
+      // contents survive the instruction or are read by it
+      vd_old_needed =
+        // Old body or prestart elements
+        ara_req_d.use_vd_op || !ara_req_d.vm || vstart_q != '0 ||
+        ara_req_d.op inside {VSLIDEUP, [VREDSUM:VWREDSUM], [VFREDUSUM:VFWREDOSUM]} ||
+        // Undisturbed tail
+        (!ara_req_d.vtype.vta && (ara_req_d.emul[2] ||
+          vl_cluster_q != (((VLENB >> data_eew(vd_eew)) << num_clusters_i) << ara_req_d.emul[1:0]) ||
+          // vmv.v.v replaces vsew with the source EEW, so vl is counted in other units
+          (ara_req_d.op == VMERGE && ara_req_d.use_vs1 && ara_req_d.vm &&
+           ara_req_d.vtype.vsew != vtype_q.vsew)));
+
       // Check if we need to reshuffle our vector registers involved in the operation
       // This operation is costly when occurs, so avoid it if possible
       if (ara_req_valid_d && !(ara_req_d.op inside {VIOTA, VID, VMVNR, VMVSX, VFMVSF}) &&
           !acc_resp_o.exception.valid) begin
         automatic rvv_instruction_t insn = rvv_instruction_t'(instr.instr);
-        // Keep the packed layout tag in reshuffle metadata, and use its byte width for arithmetic.
-        automatic vew_e vd_eew = ((ara_req_d.op inside
-          {[VMFEQ:VMSGTU], [VMSGT:VMSBC], [VMANDNOT:VMXNOR]}) || ara_req_d.use_eew1) ? EW8_MASK : ara_req_d.vtype.vsew;
 
         // Is the instruction an in-lane one and could it be subject to reshuffling?
         in_lane_op = ara_req_d.op inside {[VADD:VMERGE]} || ara_req_d.op inside {[VREDSUM:VMSBC]} ||
                      ara_req_d.op inside {[VMANDNOT:VMXNOR]} || ara_req_d.op inside {VSLIDEUP, VSLIDEDOWN};
         // Annotate which registers need a reshuffle -> |vs1|vs2|vd|
         // Optimization: reshuffle vs1 and vs2 only if the operation is strictly in-lane
-        // Optimization: reshuffle vd only if we are not overwriting the whole vector register!
+        // Optimization: reshuffle vd only if its old contents are needed
         reshuffle_req_d = {ara_req_d.use_vs1 && (ara_req_d.eew_vs1 != data_eew(eew_q[ara_req_d.vs1])) && eew_valid_q[ara_req_d.vs1] && in_lane_op,
                            ara_req_d.use_vs2 && (ara_req_d.eew_vs2 != data_eew(eew_q[ara_req_d.vs2])) && eew_valid_q[ara_req_d.vs2] && in_lane_op,
                            ara_req_d.use_vd  && (data_eew(vd_eew) != data_eew(eew_q[ara_req_d.vd])) && eew_valid_q[ara_req_d.vd] &&
-                           vl_cluster_q != ((VLENB >> data_eew(vd_eew)) << num_clusters_i)};
+                           vd_old_needed};
         
         // Prepare the information to reshuffle the vector registers during the next cycles
         // Reshuffle in the following order: vd, v2, v1. The order is arbitrary.
@@ -3570,11 +3522,17 @@ endfunction
         acc_resp_o.resp_valid = 1'b0;
         ara_req_valid_d  = 1'b0;
 
-        //vcpop_disp_d = 0;
+        // Initialize the reshuffle counter limit to handle LMUL > 1
+        unique case (ara_req_d.emul)
+          LMUL_2:  rs_lmul_cnt_limit_d = 1;
+          LMUL_4:  rs_lmul_cnt_limit_d = 3;
+          LMUL_8:  rs_lmul_cnt_limit_d = 7;
+          default: rs_lmul_cnt_limit_d = 0;
+        endcase
 
         // Reshuffle
         if (~store_pending_i) begin
-          state_d = RESHUFFLE_ST;
+          state_d = RESHUFFLE;
         end
       end
 
@@ -3672,7 +3630,7 @@ endfunction
             layout_eew = ara_req_d.eew_vs2;
           end else if (ara_req_d.use_vd && (eew_q[ara_req_d.vd] == EW8_MASK) &&
               !(ara_req_d.op inside {[VMFEQ:VMSGTU], [VMSGT:VMSBC]}) &&
-              vl_cluster_q != ((VLENB >> ara_req_d.vtype.vsew) << num_clusters_i)) begin
+              vd_old_needed) begin
             need_layout = 1'b1;
             layout_reg = ara_req_d.vd;
             layout_eew = ara_req_d.vtype.vsew;
@@ -3693,9 +3651,8 @@ endfunction
           reshuffle_req_d = '0;
           rs_lmul_cnt_d = '0;
           rs_lmul_cnt_limit_d = '0;
-          rs_mask_request_d = 1'b0;
           if (!store_pending_i)
-            state_d = RESHUFFLE_ST;
+            state_d = RESHUFFLE;
         end
       end
     end
@@ -3708,7 +3665,7 @@ endfunction
 
     // Only an instruction being issued may change its destination's stored width and layout.
     // A conversion updates its register metadata only after the reload completes.
-    if (!(state_q inside {RESHUFFLE_LD, RESHUFFLE_ST, RESHUFFLE_WAIT})) begin
+    if (!(state_q inside {RESHUFFLE, RESHUFFLE_WAIT})) begin
       if (is_decoding && ara_req_d.op inside {VIOTA, VID, VMVNR} && ara_req_d.use_vd &&
           !illegal_insn && !vector_move_issued_q && vstart_q < ara_req_d.vl_cluster &&
           ara_req_ready_i && (ara_req_valid_d || acc_resp_o.req_ready)) begin
@@ -3790,10 +3747,9 @@ endfunction
       vstart_d = '0;
     end
   
-    acc_resp_o.load_complete = (~rs_load_complete_q) ? load_zero_vl | load_complete_q : '0;
+    acc_resp_o.load_complete = (~rs_load_complete_i) ? load_zero_vl | load_complete_q : '0;
     acc_resp_o.store_complete = reshuffle_pending_q ? '0 : store_zero_vl | store_complete_q;
     if (reshuffle_pending_q && rs_load_complete_i) begin
-      reshuffle_complete_d = '1;
       reshuffle_pending_d  = '0;
     end
 

@@ -435,6 +435,7 @@ package ara_pkg;
 
     // Reshuffle variable
     logic is_reshuffle;
+    logic rs_ld_last;
   } pe_req_t;
 
   // Distribute global elements in rounds of nr_lanes elements per cluster.

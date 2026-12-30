@@ -73,8 +73,8 @@ void TEST_CASE1(void) {
   VSET(16, e16, m1);
   VLOAD_16(v1, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16);
   asm volatile("vse16.v v1, (%0)" ::"r"(&B1[16]));
-  volatile uint8_t *r21 = &F21;
-  VVCMP_U8(24, r21, 0);
+  volatile uint16_t *r1 = &B1[15];
+  VVCMP_U16(1, r1, INIT, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, INIT);
 }
 
 // e8, offset 1, 32 bytes: one full beat plus 1 spilled byte

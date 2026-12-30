@@ -193,6 +193,10 @@ logic rd_full, wr_full;
 assign rd_full = (rd_cnt_q == NumTrackers);
 assign wr_full = (wr_cnt_q == NumTrackers);
 
+// A tracker entry is waiting for W data at the input stage
+logic wr_entry_pending;
+assign wr_entry_pending = (wr_issue_pnt_q[0] != wr_accept_pnt_q) || wr_full;
+
 cluster_bitmask_t unit_stride_ar_participating;
 logic unit_stride_ar_pending, unit_stride_ar_complete;
 cluster_bitmask_t unit_stride_aw_participating;
@@ -276,7 +280,7 @@ always_comb begin
   axi_wr_shuffle_valid_inp = axi_wr_shuffle_valid;
 
   for (int c=0; c<NrClusters; c++) begin
-    wr_cluster_status_completed[c] = (wr_cnt_q > 0) && (wr_tracker_q[wr_issue_pnt_q[0]].vl[c] == '0);
+    wr_cluster_status_completed[c] = wr_entry_pending && (wr_tracker_q[wr_issue_pnt_q[0]].vl[c] == '0);
     if (wr_cluster_status_completed[c] & axi_req_i[0].w_valid) begin
       // Fake handshake for all completed clusters for 1 more cycle
       // say not ready to upstream, send a dummy packet for the completed cluster downstream
@@ -466,8 +470,8 @@ cluster_bitmask_t axi_w_ready, indexed_w_handshake_en;
 for (genvar c=0; c<NrClusters; c++) begin
   // Indexed/strided write data is accepted from only the selected cluster.
   // Gate both sides of the handshake so inactive clusters cannot consume data.
-  assign indexed_w_handshake_en[c] = wr_cnt_q != 0 &&
-      (!(wr_op inside {VSXE, VSSE}) || (c == cluster_w_q));
+  assign indexed_w_handshake_en[c] = wr_entry_pending &&
+    (!(wr_op inside {VSXE, VSSE}) || (c == cluster_w_q));
   assign axi_resp_o[c].w_ready = axi_w_ready[c] && indexed_w_handshake_en[c];
 
   stream_demux #(

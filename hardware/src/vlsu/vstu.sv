@@ -302,7 +302,7 @@ module vstu import ara_pkg::*; import rvv_pkg::*; #(
       axi_b_ready_o = 1'b1;
 
       // Mark the vector instruction as being done
-      if (vinsn_queue_d.issue_pnt != vinsn_queue_d.commit_pnt) begin
+      if (vinsn_queue_d.commit_cnt != vinsn_queue_d.issue_cnt) begin
         // Signal complete store
         store_complete_o = 1'b1;
         
@@ -426,5 +426,20 @@ module vstu import ara_pkg::*; import rvv_pkg::*; #(
 `endif
 `endif
 `endif
+
+// TEMP DEBUG
+// `ifndef TARGET_SYNTHESIS
+// always @(posedge clk_i) if (rst_ni) begin
+//   if (!vinsn_queue_full && pe_req_valid_i && !vinsn_running_q[pe_req_i.id] && pe_req_i.vfu == VFU_StoreUnit)
+//     $display("[ST ACC] %0t %m id=%0d vs=%0d eew=%0d vl=%0d vstart=%0d",
+//              $time, pe_req_i.id, pe_req_i.vs1, pe_req_i.eew_vs1, pe_req_i.vl, pe_req_i.vstart);
+//   if (axi_w_valid_o && axi_w_ready_i)
+//     $display("[ST W]   %0t %m id=%0d strb=%h last=%b",
+//              $time, vinsn_issue_q.id, axi_w_o.strb, axi_w_o.last);
+//   if (axi_b_valid_i && axi_b_ready_o)
+//     $display("[ST B]   %0t %m done=%b id=%0d pending=%0d",
+//              $time, store_complete_o, vinsn_commit.id, vinsn_queue_q.commit_cnt);
+// end
+// `endif
 
 endmodule : vstu
