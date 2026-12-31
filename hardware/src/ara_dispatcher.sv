@@ -233,6 +233,10 @@ endfunction
   logic reshuffle_ld_issued_d, reshuffle_ld_issued_q;
   logic reshuffle_stall; // instruction cancelled in this cycle, it will be decoded again
 
+  // 1: tail-agnostic writes skip the conversion (faster, not strictly RVV compliant)
+  // 0: the old tail is always converted (compliant)
+  localparam bit RelaxedTail = 1'b0;
+
   // Easily handle the riscv incoming instruction
   riscv::instruction_t instr;
   assign instr = riscv::instruction_t'(acc_req_i.insn);
@@ -3462,8 +3466,8 @@ endfunction
         // Old body or prestart elements
         ara_req_d.use_vd_op || !ara_req_d.vm || vstart_q != '0 ||
         ara_req_d.op inside {VSLIDEUP, [VREDSUM:VWREDSUM], [VFREDUSUM:VFWREDOSUM]} ||
-        // Undisturbed tail
-        (!ara_req_d.vtype.vta && (ara_req_d.emul[2] ||
+        // Undisturbed tail (param)
+        (!(RelaxedTail && ara_req_d.vtype.vta) && (ara_req_d.emul[2] ||
           vl_cluster_q != (((VLENB >> data_eew(vd_eew)) << num_clusters_i) << ara_req_d.emul[1:0]) ||
           // vmv.v.v replaces vsew with the source EEW, so vl is counted in other units
           (ara_req_d.op == VMERGE && ara_req_d.use_vs1 && ara_req_d.vm &&

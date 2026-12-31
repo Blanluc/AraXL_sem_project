@@ -55,10 +55,10 @@ module ara_dispatcher_reshuffle_case(output logic done = 0);
     return (32'b1 << 25) | (32'b1 << 15) | (funct3 << 12) | (32'(vd) << 7) | 7;
   endfunction
 
-  task automatic configure(input int vl, input vew_e width);
+  task automatic configure(input int vl, input vew_e width, input bit vta = 1);
     @(negedge clk);
     // vsetvli x5, x1, e<width>, m8, ta, ma.
-    req.insn = ((32'hc3 | (32'(width) << 3)) << 20) |
+    req.insn = (((vta ? 32'hc3 : 32'h83) | (32'(width) << 3)) << 20) |
                      (32'b1 << 15) | (7 << 12) | (5 << 7) | 32'h57;
     req.rs1 = 64'(vl);
     req.req_valid = 1;
@@ -130,7 +130,8 @@ module ara_dispatcher_reshuffle_case(output logic done = 0);
     vew_e old_width;
     bit expect_reshuffle;
     old_width = width == EW8 ? EW64 : EW8;
-    expect_reshuffle = vl != (VLENB >> width) * clusters;
+    // Tail-undisturbed: convert unless the whole m8 group is overwritten
+    expect_reshuffle = vl != (VLENB >> width) * clusters * 8;
     rst_n = 0;
     req = '0;
     backend_resp_valid = 0;
@@ -156,7 +157,7 @@ module ara_dispatcher_reshuffle_case(output logic done = 0);
     backend_resp_valid = 0;
     req.req_valid = 0;
 
-    configure(vl, width);
+    configure(vl, width, 0);
     req.insn = vle(width);
     req.req_valid = 1;
     #1;
@@ -209,39 +210,17 @@ module ara_dispatcher_reshuffle_case(output logic done = 0);
     while (!(backend_valid && backend_req.is_reshuffle && backend_req.op == VSE)) begin
       @(negedge clk);
       cycles++;
-      if (cycles > 20) $fatal(1, "No reshuffle store for v%0d", reg_index);
+      if (cycles > 20) $fatal(1, "No reshuffle request for v%0d", reg_index);
     end
-    if (backend_req.vs1 != reg_index || backend_req.eew_vs1 != data_eew(old_layout) ||
+    // One request: the VLSU stores with the old layout and reloads with eew_vs2
+    if (backend_req.vs1 != reg_index || backend_req.vd != reg_index ||
+        backend_req.eew_vs1 != data_eew(old_layout) || backend_req.eew_vs2 != new_layout ||
         backend_req.vtype.vsew != data_eew(old_layout) || backend_req.vstart != 0 ||
         backend_req.use_eew1 != (old_layout == EW8_MASK) ||
         backend_req.vl != (VLENB >> data_eew(old_layout)) ||
         backend_req.vl_cluster != (old_layout == EW8_MASK ? VLEN * clusters :
             (VLENB >> old_layout) * clusters))
-      $fatal(1, "Wrong reshuffle store metadata C=%0d v%0d", clusters, reg_index);
-    backend_resp_valid = 1;
-    @(negedge clk);
-    backend_resp_valid = 0;
-    repeat (4) begin
-      @(negedge clk);
-      if (backend_valid || resp.req_ready || dut.eew_q[reg_index] != old_layout)
-        $fatal(1, "Reshuffle advanced before store completion: v%0d valid=%0b ready=%0b layout=%0d expected=%0d state=%0d",
-               reg_index, backend_valid, resp.req_ready, dut.eew_q[reg_index], old_layout, dut.state_q);
-    end
-    store_complete = 1;
-    @(negedge clk);
-    store_complete = 0;
-    cycles = 0;
-    while (!(backend_valid && backend_req.is_reshuffle && backend_req.op == VLE)) begin
-      @(negedge clk);
-      cycles++;
-      if (cycles > 20) $fatal(1, "No reshuffle reload for v%0d", reg_index);
-    end
-    if (backend_req.vd != reg_index || backend_req.vtype.vsew != data_eew(new_layout) || backend_req.vstart != 0 ||
-        backend_req.use_eew1 != (new_layout == EW8_MASK) ||
-        backend_req.vl != (VLENB >> data_eew(new_layout)) ||
-        backend_req.vl_cluster != (new_layout == EW8_MASK ? VLEN * clusters :
-            (VLENB >> new_layout) * clusters))
-      $fatal(1, "Wrong reshuffle reload metadata C=%0d v%0d", clusters, reg_index);
+      $fatal(1, "Wrong reshuffle metadata C=%0d v%0d", clusters, reg_index);
     backend_resp_valid = 1;
     @(negedge clk);
     backend_resp_valid = 0;
@@ -253,7 +232,8 @@ module ara_dispatcher_reshuffle_case(output logic done = 0);
     rs_load_complete = 1;
     @(negedge clk);
     rs_load_complete = 0;
-    @(negedge clk);
+    // Return in the cycle where the waiting instruction is decoded again
+    #1;
     if (dut.eew_q[reg_index] != new_layout)
       $fatal(1, "Reshuffle did not publish its completed layout");
   endtask
@@ -353,7 +333,8 @@ module ara_dispatcher_reshuffle_case(output logic done = 0);
     hold_layout_for_store(clusters, cluster);
     finish_layout_reshuffle(clusters, 0, mask_width, EW8_MASK);
     // The generic slide also needs its data source converted to the selected SEW.
-    if (!scalar_slide) finish_layout_reshuffle(clusters, 8, mask_width, EW32);
+    if (!scalar_slide)
+      for (int r = 8; r <= 15; r++) finish_layout_reshuffle(clusters, r, mask_width, EW32);
     #1;
     if (!resp.req_ready || resp.exception.valid)
       $fatal(1, "Slide did not resume after the mask reload C=%0d c=%0d", clusters, cluster);
@@ -400,9 +381,10 @@ module ara_dispatcher_reshuffle_case(output logic done = 0);
     // vadd.vv v8, v8, v0
     req.insn = (32'b1 << 25) | (8 << 20) | (8 << 7) | 32'h57;
     req.req_valid = 1;
-    finish_layout_reshuffle(clusters, 8, EW32, EW16);
-    finish_layout_reshuffle(clusters, 8, EW16, EW16);
-    finish_layout_reshuffle(clusters, 0, EW32, EW16);
+    // Every register of both m8 groups is converted once; the aliased
+    // destination/source group v8 is not converted a second time.
+    for (int r = 8; r <= 15; r++) finish_layout_reshuffle(clusters, r, EW32, EW16);
+    for (int r = 0; r <= 7; r++) finish_layout_reshuffle(clusters, r, EW32, EW16);
     req.req_valid = 0;
   endtask
 
