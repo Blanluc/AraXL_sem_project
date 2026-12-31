@@ -694,10 +694,6 @@ assign axi_req_o.w_valid  = flush_now || (axi_req_i.w_valid && !wr_tracker_empty
 // Assertion: Verify AXI response data does not change when there is no valid handshake
 `ifndef VERILATOR
 `ifndef TARGET_SYNTHESIS
-// assert property (@(posedge clk_i) disable iff (~rst_ni)
-//   axi_req_o.aw_valid |-> (axi_req_o.aw.addr[$clog2(AxiDataBytes)-1:0] == '0))
-//   else $error("AXI write address %0h is not aligned to %0d bytes, Misaligned stores not supported in AraXL now, Ensure alignment of data structure in Software", axi_req_o.aw.addr, AxiDataBytes);
-
 assert property (@(posedge clk_i) disable iff (~rst_ni)
   (axi_resp_i_cut[NumStages].r_valid && axi_req_cut_ready[NumStages]) || 
   (data_q == $past(data_d)))

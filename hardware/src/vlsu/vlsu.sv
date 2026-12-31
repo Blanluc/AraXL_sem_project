@@ -574,17 +574,4 @@ module vlsu import ara_pkg::*; import rvv_pkg::*; #(
   if (NrLanes == 0)
     $error("[vlsu] Ara needs to have at least one lane.");
 
-    // TEMP DEBUG
-// `ifndef TARGET_SYNTHESIS
-// string rs_dbg_prev;
-// always @(posedge clk_i) if (rst_ni && $time > 36740000) begin
-//   automatic string s = $sformatf("rs=%b id=%0d vs=%0d eew=%0d eew1=%b vld=%b eff=%b st=%0d ld=%0d ld_done=%0d st_done=%0d ack=%0d rdy=%b",
-//     pe_req_i.is_reshuffle, pe_req_i.id, pe_req_i.vs1, pe_req_i.eew_vs2, pe_req_i.use_eew1,
-//     pe_req_valid_i, pe_req_valid_eff, rs_st_issued_cnt_q, rs_ld_issued_cnt_q,
-//     rs_ld_cnt_q, rs_st_cnt_q, rs_ack_cnt_q, pe_req_ready_d);
-//   if (s != rs_dbg_prev) $display("[RS] %0t %m %s", $time, s);
-//   rs_dbg_prev = s;
-// end
-// `endif
-
 endmodule : vlsu

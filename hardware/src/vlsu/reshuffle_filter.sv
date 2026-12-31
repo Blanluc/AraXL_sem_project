@@ -266,18 +266,4 @@ module reshuffle_filter import ara_pkg::*; import rvv_pkg::*;  #(
       end
     end
   end
-
-    // synthesis translate_off
-  // always @(posedge clk_i) begin
-  //   for (int j = 0; j < NrClusters; j++) begin
-  //     if (rs_w_fire && |axi_req_i[j].w.data)
-  //       $display("[F W] %0t beat %0d cl %0d data %h strb %h", $time,
-  //                rs_w_count_q, j, axi_req_i[j].w.data, axi_req_i[j].w.strb);
-  //     if (rs_r_valid && r_all_ready && |rs_buffer[rs_r_count_q][j])
-  //       $display("[F R] %0t beat %0d cl %0d data %h", $time,
-  //                rs_r_count_q, j, rs_buffer[rs_r_count_q][j]);
-  //   end
-  // end
-  // synthesis translate_on
-
 endmodule
